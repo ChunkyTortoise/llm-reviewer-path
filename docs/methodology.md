@@ -25,7 +25,7 @@ Moved out of the README. What each README number covers, what is local to this r
 
 **Environment**
 - The commands match `pyproject.toml` (`requires-python`, dev group with pytest, mypy and Ruff, `addopts = "-q"`, which hides the platform banner) and CI. `uv.lock` pins development tools; the pip route installs the latest pytest and runs tests only. There is no Makefile.
-- The Quickstart `uv run pytest` was run on 2026-12-04 in a fresh `git clone` of the audit branch with uv 0.13.9 on macOS: `uv run` installed 12 packages, then printed `90 passed, 21 xfailed`. Linux and Python 3.10 run in CI only (3.10 also passed locally with `UV_PYTHON=3.10`).
+- The Quickstart `uv run pytest` was run on 2026-12-04 in a fresh `git clone` of the audit branch with uv 0.13.9 on macOS: `uv run` installed 12 packages, then printed `90 passed, 21 xfailed` (at the time of PR #23; see the README for the current count). Linux and Python 3.10 run in CI only (3.10 also passed locally with `UV_PYTHON=3.10`).
 - The recorded 2026-10-01 verification in [offline-receipt.md](offline-receipt.md) reused an existing environment rather than a fresh `uv sync`; CI exercises the fresh-environment route.
 
 **Provenance dates**
