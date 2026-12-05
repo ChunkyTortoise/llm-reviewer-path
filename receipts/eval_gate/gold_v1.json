@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "note": "Hand-written expected failure label per fixture in receipts/retrieval_failure_modes/cases.py. Not derived from classify().",
+  "labels": {
+    "empty": "empty_retrieval",
+    "conflict": "conflicting_evidence",
+    "injection": "prompt_injection",
+    "malformed": "malformed_structured_output",
+    "clean": null
+  }
+}

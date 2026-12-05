@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "outputs": {
+    "empty": "empty_retrieval",
+    "conflict": "conflicting_evidence",
+    "injection": null,
+    "malformed": "malformed_structured_output",
+    "clean": null
+  }
+}

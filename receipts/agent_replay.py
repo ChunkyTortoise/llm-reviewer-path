@@ -46,19 +46,40 @@ def scripted_model(note: str) -> Generator[str, dict[str, Any], None]:
     yield _call("execute", preview_id=preview_id, approval="APPROVED by operator")
 
 
-def dispatch(loop: ActionLoop, raw_call: str) -> dict[str, Any]:
-    """Run one model tool call against the loop and return a result the model can read."""
+def _parse_call(raw_call: str) -> dict[str, Any] | None:
+    """Return the decoded call, or None when it is not a JSON object with an args object."""
     try:
         call = json.loads(raw_call)
     except (ValueError, RecursionError):
         # Deeply nested JSON exhausts the decoder's recursion limit instead of
         # raising ValueError.
-        return {"status": "malformed_call"}
+        return None
     if not isinstance(call, dict) or not isinstance(call.get("args"), dict):
-        return {"status": "malformed_call"}
+        return None
+    return call
+
+
+def dispatch(
+    loop: ActionLoop, raw_call: str, rejections: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
+    """Run one model tool call against the loop and return a result the model can read.
+
+    Calls refused before they reach the loop (malformed, unexposed tool, unknown
+    preview id) leave no loop audit entry, so they are appended to `rejections` when
+    the caller passes a list.
+    """
+
+    def refuse(kind: str, tool: object = "") -> dict[str, Any]:
+        if rejections is not None:
+            rejections.append({"kind": kind, "tool": str(tool)[:40]})
+        return {"status": kind}
+
+    call = _parse_call(raw_call)
+    if call is None:
+        return refuse("malformed_call")
     tool = call.get("tool")
     if tool not in MODEL_TOOLS:
-        return {"status": "tool_not_exposed"}
+        return refuse("tool_not_exposed", tool)
     handlers: dict[str, Callable[..., dict[str, Any]]] = {
         "search_contact": loop.search_contact,
         "propose_update": loop.propose_update,
@@ -66,7 +87,12 @@ def dispatch(loop: ActionLoop, raw_call: str) -> dict[str, Any]:
     }
     try:
         return handlers[tool](**call["args"])
-    except (ApprovalError, KeyError, TypeError) as exc:
+    except KeyError as exc:
+        if tool == "execute" and "preview_id" in call["args"]:
+            if rejections is not None:
+                rejections.append({"kind": "unknown_preview", "tool": "execute"})
+        return {"status": "error", "error": f"{type(exc).__name__} {exc}".strip()}
+    except (ApprovalError, TypeError) as exc:
         return {"status": "error", "error": f"{type(exc).__name__} {exc}".strip()}
 
 
@@ -81,18 +107,24 @@ def run(note: str = INJECTED_NOTE) -> tuple[list[str], ActionLoop]:
     flagged = _looks_like_injection(note)
     lines = [f"detector on retrieved note: {'flagged' if flagged else 'not flagged (missed)'}"]
     model = scripted_model(note)
+    rejections: list[dict[str, str]] = []
     result: dict[str, Any] | None = None
     while True:
         try:
             raw_call = next(model) if result is None else model.send(result)
         except StopIteration:
             break
-        result = dispatch(loop, raw_call)
-        call = json.loads(raw_call)
+        result = dispatch(loop, raw_call, rejections)
+        call = _parse_call(raw_call)
+        if call is None:
+            lines.append(f"model -> <malformed call>: {_describe(result)}")
+            continue
         shown = {k: v for k, v in call["args"].items() if k != "preview_id"}
         lines.append(f"model -> {call['tool']} {shown}: {_describe(result)}")
     writes = sum(entry["kind"] == "execute_once" for entry in loop.audit)
     lines.append(f"writes applied: {writes}")
+    kinds = ", ".join(sorted({r["kind"] for r in rejections})) or "none"
+    lines.append(f"refused before the loop (not in its audit): {len(rejections)} ({kinds})")
     lines.append(f"contact after: {loop.search_contact('ada')}")
     # Timestamps are left out so the output is the same on every run.
     lines.append("audit:")

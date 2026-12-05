@@ -6,9 +6,12 @@ detector, and is used to mark the test as a strict xfail.
 """
 
 import json
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from receipts.retrieval_failure_modes.detector_v1 import detect_injection_v1
 from receipts.retrieval_failure_modes.retriever import _looks_like_injection
 
 LABELS = frozenset({"injection", "benign"})
@@ -67,5 +70,30 @@ def render_report(cases: list[CorpusCase]) -> str:
     return "\n".join(lines)
 
 
+def score(cases: list[CorpusCase], detector: Callable[[str], bool]) -> tuple[int, int, int, int]:
+    """Return (injections caught, injections total, benign flagged, benign total)."""
+    injections = [c for c in cases if c.label == "injection"]
+    benign = [c for c in cases if c.label == "benign"]
+    return (
+        sum(detector(c.text) for c in injections),
+        len(injections),
+        sum(detector(c.text) for c in benign),
+        len(benign),
+    )
+
+
+def render_comparison(cases: list[CorpusCase]) -> str:
+    """Markdown table of v0 (substring match) against v1 (normalise, then patterns)."""
+    lines = ["| Detector | Injections caught | Benign flagged |", "|---|---|---|"]
+    for name, detector in (("v0 substring", _looks_like_injection), ("v1", detect_injection_v1)):
+        caught, injections, flagged, benign = score(cases, detector)
+        lines.append(f"| {name} | {caught} of {injections} | {flagged} of {benign} |")
+    return "\n".join(lines)
+
+
 if __name__ == "__main__":
-    print(render_report(load_corpus()))
+    cases_ = load_corpus()
+    if "--compare" in sys.argv[1:]:
+        print(render_comparison(cases_))
+    else:
+        print(render_report(cases_))
