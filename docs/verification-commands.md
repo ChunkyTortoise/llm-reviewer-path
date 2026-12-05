@@ -50,6 +50,12 @@ uv run python -m receipts.transcripts --policy broken                          #
 uv run python -m receipts.retrieval_failure_modes.injection_corpus --compare
 ```
 
+Approval hardening and durable store (9 and 5 tests):
+
+```bash
+uv run pytest tests/test_approval_hardening.py tests/test_durable_store.py
+```
+
 Strict typing and lint (development tools are declared and locked):
 
 ```bash
@@ -57,4 +63,4 @@ uv run mypy --strict receipts tests
 uv run ruff check receipts tests
 ```
 
-The full suite currently collects 156 tests (135 pass, 21 strict xfail). Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. The terminal GIF was re-recorded on 2026-11-17 and shows 89 passed, 21 xfailed, the count before the in-process replay test was added.
+The full suite currently collects 170 tests (149 pass, 21 strict xfail). Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. The terminal GIF was re-recorded on 2026-11-17 and shows 89 passed, 21 xfailed, the count before the in-process replay test was added.

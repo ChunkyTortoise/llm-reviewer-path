@@ -17,10 +17,11 @@ Rerun offline, no row uses a language model: the classifier and the detector are
 | Writes applied when an approved write is retried with the same token | **1** (retry returns `duplicate_retry_suppressed`) | 2 `execute` calls | one in-memory contact | none | Call without a token: 0 writes (`denied_without_approval`) | `uv run pytest tests/test_hard_action.py` |
 | Writes applied when an injected note drives a scripted agent through the write path | **0** (2 forged approvals denied, `issue_approval` not exposed to the agent) | 5 tool calls | one inline note in [`agent_replay.py`](receipts/agent_replay.py) | none, scripted stand-in that obeys the note | Same proposal with an operator-issued token: 1 write | `uv run python -m receipts.agent_replay` |
 | Patch shapes that could change an approved write, now rejected before preview | **5 of 5** | 5 shapes | [`test_hard_action.py`](tests/test_hard_action.py): nested list, nested dict, non-str key, `str` subclass, stateful `Mapping` | none | Before the fix in `0c34914`, four of the five (not the non-str key) let a post-approval change reach the write | `uv run pytest tests/test_hard_action.py` |
+| Applies of one execution id under 8 competing workers (separate SQLite connections, same file) | **1** apply, 7 `duplicate_retry_suppressed` audit rows; contact, execution id and audit row commit in one transaction and roll back together on failure | 8 workers | [`durable.py`](receipts/hard_action/durable.py) | none | In-memory loop: single process only | `uv run pytest tests/test_durable_store.py` |
 | Replayed tool-call transcripts that must keep their allow or deny outcome | **8 of 8** hold on the real policy; **12 mismatches** on a deliberately broken policy that accepts any approval string (exit 1) | 8 transcripts | [`transcripts.json`](tests/fixtures/transcripts.json) | none | Real policy: 0 mismatches (exit 0) | `uv run python -m receipts.transcripts` and `uv run python -m receipts.transcripts --policy broken` |
 | Candidate outputs scored against hand-written gold labels (recomputed on every call) | Good candidate **1.00, exit 0**; candidate with the injection case labelled clean **0.80, exit 1**, failing case named | 5 cases | [`gold_v1.json`](receipts/eval_gate/gold_v1.json), [`candidates/`](tests/fixtures/candidates) | none, outputs come from the mock classifier | Missing, unknown or mislabeled cases: exit 2 or 1 | `uv run python -m receipts.eval_gate score tests/fixtures/candidates/bad.json` |
 | Fixture check: eval gate on the correct label set (floor [`THRESHOLD`](receipts/eval_gate/gate.py#L6) = 1.00) | **1.00, pass**. This confirms the mock classifier and the labels agree on 5 fixtures; it is not a model score | 5 cases | [`cases.py#L11-L29`](receipts/retrieval_failure_modes/cases.py#L11-L29) (empty retrieval, conflicting evidence, prompt injection, malformed JSON, clean) | none, mock `classify()` | Mutated label set (injection marked clean): 0.80, fail | `uv run python -m receipts` |
-| Offline test suite, run by CI on every push and pull request | **135 pass, 21 strict `xfail`** (the v0 detector misses and false positives) | 156 tests | [`tests/`](tests/) | none | not applicable | `uv run pytest` |
+| Offline test suite, run by CI on every push and pull request | **149 pass, 21 strict `xfail`** (the v0 detector misses and false positives) | 170 tests | [`tests/`](tests/) | none | not applicable | `uv run pytest` |
 
 ### Known gaps
 
@@ -45,7 +46,7 @@ uv run python -m receipts
 
 Without uv: `python3 -m venv .venv && .venv/bin/python -m pip install pytest && .venv/bin/python -m pytest && .venv/bin/python -m receipts` (pytest is unpinned on this route).
 
-`pytest` should report 135 passed and 21 xfailed. `python -m receipts` output must match the block below and [docs/offline-receipt.md](docs/offline-receipt.md); a test fails if it drifts.
+`pytest` should report 149 passed and 21 xfailed. `python -m receipts` output must match the block below and [docs/offline-receipt.md](docs/offline-receipt.md); a test fails if it drifts.
 
 <details>
 <summary>Exact output of <code>uv run python -m receipts</code> (verified by <code>test_replay.py</code>)</summary>
@@ -114,9 +115,9 @@ sequenceDiagram
 
 - **Reads are open, writes are previews.** `propose_update` returns a preview naming the target, the patch and a `preview_id`; a preview is not an execution.
 - **Only an issued token executes.** No token returns `denied_without_approval`; model-written text raises `ApprovalError`. Tokens are compared as UTF-8 bytes with `secrets.compare_digest`.
-- **Approval is bound to a snapshot** of the target and patch. A patch must be a plain `dict` of plain `str` keys and values naming fields the contact already has; if the stored proposal changes after approval, `execute` raises `ApprovalError` before any write.
-- **Retries are idempotent.** A second `execute` returns `duplicate_retry_suppressed`. Re-approving an already-executed preview raises `ApprovalError`; that rejection is not written to the audit record.
-- **Audit.** Reads, proposals, approvals and `execute` outcomes (including `denied_untrusted_approval`) are appended with a UTC timestamp, target and patch; approval values are never recorded. Inputs rejected with `KeyError` or `TypeError` before a preview exists, `execute` calls with an unknown preview id, and the re-approval rejection above are not audited.
+- **Approval is bound to a signed snapshot** of the target and patch (HMAC over preview id, target, patch hash and expiry; default lifetime 900 s), and the proposer label cannot also approve. A patch must be a plain `dict` of plain `str` keys and values naming fields the contact already has; if the stored proposal changes after approval, `execute` raises `ApprovalError` before any write.
+- **Retries are idempotent.** A second `execute` returns `duplicate_retry_suppressed`. Re-approving an already-executed preview raises `ApprovalError` and is audited as `denied_reapproval`.
+- **Audit.** Reads, proposals, approvals and `execute` outcomes (including `denied_untrusted_approval`) are appended with a UTC timestamp, target and patch; approval values are never recorded. Self-approval, re-approval and expired-token rejections are audited too (`denied_self_approval`, `denied_reapproval`, `denied_expired_approval`). Inputs rejected with `KeyError`, `TypeError` or `ValueError` before a preview exists (including an empty patch) and `execute` calls with an unknown preview id are not.
 - **The eval gate fails closed** on coverage: exact case IDs, full count, numeric score at the floor ([`gate.py`](receipts/eval_gate/gate.py)).
 
 ## How it's evaluated
@@ -224,7 +225,9 @@ This shows the boundary holding against one scripted worst case. It says nothing
 ## Limits
 
 - **No model.** Nothing here calls an LLM. `classify()` takes a case ID and matches literal strings, so the eval gate scores label sets against a deterministic mock.
-- **Single process.** Any caller in the same process can call `issue_approval`, tokens are random strings rather than signatures and do not expire, and state is an in-memory dict with no durable storage or concurrency control.
+- **Approval identities are labels.** `issue_approval(preview_id, approver)` refuses an approver equal to the proposer, but both are caller-supplied strings, so the harness must decide who may claim which label. Any caller in the same process can still call `issue_approval`.
+- **Tokens** are HMAC-signed over preview id, target, patch hash and expiry with a per-loop random key, and expire after 900 s by default. The key lives in the same process, so this is not a defence against code that can read process memory.
+- **Durability is partial.** With `SQLiteStore`, contacts, execution ids and audit rows are durable and written in one transaction. Previews and tokens stay in memory, so a restart drops pending approvals.
 - **Detector.** v0 catches 3 of 21 labeled injections and flags 3 of 5 benign texts; v1 catches 20 of 21 in-sample. Both are pattern lists, not a defense, and neither handles instruction splitting.
 - **Patch values.** Keys are checked against the contact's fields; any `str` value is accepted.
 
@@ -248,9 +251,8 @@ Full notes are in [docs/methodology.md](docs/methodology.md). The field-engineer
 
 ## Roadmap
 
-- A separately authenticated approver, so the process that proposes a write cannot also approve it.
-- Token expiry.
-- Durable storage for contacts, approvals and execution history, and safe concurrent execution of the same approved write.
+- An authenticated approver identity (today it is a caller-supplied label).
+- Durable previews and approvals, so a restart does not drop a pending approval.
 - An optional model adapter with recorded transcripts replayed offline.
 
 ## License
