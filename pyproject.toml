@@ -14,7 +14,7 @@ build-backend = "hatchling.build"
 packages = ["receipts"]
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-cov", "mypy==1.11.2", "ruff==0.15.14"]
+dev = ["pytest>=8", "pytest-cov", "mypy==1.11.2", "ruff==0.17.6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
