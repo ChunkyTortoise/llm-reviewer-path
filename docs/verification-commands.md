@@ -34,10 +34,10 @@ uv run pytest tests/test_agent_replay.py
 uv run python -m receipts.agent_replay
 ```
 
-Receipt and README checks (4 tests):
+Receipt and README checks (5 tests):
 
 ```bash
-uv run pytest tests/test_replay.py
+uv run pytest tests/test_replay.py tests/test_replay_in_process.py
 uv run python -m receipts
 ```
 
@@ -48,4 +48,4 @@ uv run mypy --strict receipts tests
 uv run ruff check receipts tests
 ```
 
-The full suite currently collects 110 tests (89 pass, 21 strict xfail). Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. The terminal GIF was re-recorded on 2026-11-17 and shows the same 89 passed, 21 xfailed.
+The full suite currently collects 111 tests (90 pass, 21 strict xfail). Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. The terminal GIF was re-recorded on 2026-11-17 and shows 89 passed, 21 xfailed, the count before the in-process replay test was added.
