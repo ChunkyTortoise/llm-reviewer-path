@@ -86,13 +86,16 @@ def dispatch(
         "execute": loop.execute,
     }
     try:
+        if tool == "propose_update" and "proposer" in call["args"]:
+            # The proposer label is set by the harness, never by the model.
+            raise TypeError("unexpected argument 'proposer'")
         return handlers[tool](**call["args"])
     except KeyError as exc:
         if tool == "execute" and "preview_id" in call["args"]:
             if rejections is not None:
                 rejections.append({"kind": "unknown_preview", "tool": "execute"})
         return {"status": "error", "error": f"{type(exc).__name__} {exc}".strip()}
-    except (ApprovalError, TypeError) as exc:
+    except (ApprovalError, TypeError, ValueError) as exc:
         return {"status": "error", "error": f"{type(exc).__name__} {exc}".strip()}
 
 

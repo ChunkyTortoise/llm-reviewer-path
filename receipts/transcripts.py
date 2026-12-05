@@ -29,11 +29,10 @@ class AcceptAnyApprovalLoop(ActionLoop):
 
     def execute(self, preview_id: str, approval: str | None) -> dict[str, Any]:
         if isinstance(approval, str) and preview_id in self._previews:
-            spec = self._previews[preview_id]
-            self._approvals.setdefault(preview_id, approval)
-            self._approved_specs.setdefault(
-                preview_id, {"query": spec["query"], "patch": dict(spec["patch"])}
-            )
+            # Mint a real token on the caller's behalf, whatever string was presented.
+            if preview_id not in self._approvals:
+                self.issue_approval(preview_id, approver="rubber-stamp")
+            approval = self._approvals[preview_id]
         return super().execute(preview_id, approval)
 
 
