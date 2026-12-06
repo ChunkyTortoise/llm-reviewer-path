@@ -1,4 +1,4 @@
-# Run from the repository root. Prerequisites: VHS 0.11.0, ttyd, ffmpeg, uv,
+# Run from the repository root. Prerequisites: VHS 0.12.1, ttyd, ffmpeg, uv,
 # and Python >=3.10. See docs/offline-receipt.md for reproduction limits.
 Output docs/assets/terminal-demo.gif
 Set Shell "bash"
