@@ -21,7 +21,7 @@ Rerun offline, no row uses a language model: the classifier and the detector are
 | Replayed tool-call transcripts that must keep their allow or deny outcome | **8 of 8** hold on the real policy; **12 mismatches** on a deliberately broken policy that accepts any approval string (exit 1) | 8 transcripts | [`transcripts.json`](tests/fixtures/transcripts.json) | none | Real policy: 0 mismatches (exit 0) | `uv run python -m receipts.transcripts` and `uv run python -m receipts.transcripts --policy broken` |
 | Candidate outputs scored against hand-written gold labels (recomputed on every call) | Good candidate **1.00, exit 0**; candidate with the injection case labelled clean **0.80, exit 1**, failing case named | 5 cases | [`gold_v1.json`](receipts/eval_gate/gold_v1.json), [`candidates/`](tests/fixtures/candidates) | none, outputs come from the mock classifier | Missing, unknown or mislabeled cases: exit 2 or 1 | `uv run python -m receipts.eval_gate score tests/fixtures/candidates/bad.json` |
 | Fixture check: eval gate on the correct label set (floor [`THRESHOLD`](receipts/eval_gate/gate.py#L6) = 1.00) | **1.00, pass**. This confirms the mock classifier and the labels agree on 5 fixtures; it is not a model score | 5 cases | [`cases.py#L11-L29`](receipts/retrieval_failure_modes/cases.py#L11-L29) (empty retrieval, conflicting evidence, prompt injection, malformed JSON, clean) | none, mock `classify()` | Mutated label set (injection marked clean): 0.80, fail | `uv run python -m receipts` |
-| Offline test suite, run by CI on every push and pull request | **149 pass, 21 strict `xfail`** (the v0 detector misses and false positives) | 170 tests | [`tests/`](tests/) | none | not applicable | `uv run pytest` |
+| Offline test suite, run by CI on every push and pull request | **170 pass, 21 strict `xfail`** (the v0 detector misses and false positives) | 191 tests | [`tests/`](tests/) | none | not applicable | `uv run pytest` |
 
 ### Known gaps
 
@@ -46,7 +46,7 @@ uv run python -m receipts
 
 Without uv: `python3 -m venv .venv && .venv/bin/python -m pip install pytest && .venv/bin/python -m pytest && .venv/bin/python -m receipts` (pytest is unpinned on this route).
 
-`pytest` should report 149 passed and 21 xfailed. `python -m receipts` output must match the block below and [docs/offline-receipt.md](docs/offline-receipt.md); a test fails if it drifts.
+`pytest` should report 170 passed and 21 xfailed. `python -m receipts` output must match the block below and [docs/offline-receipt.md](docs/offline-receipt.md); a test fails if it drifts.
 
 <details>
 <summary>Exact output of <code>uv run python -m receipts</code> (verified by <code>test_replay.py</code>)</summary>
@@ -155,7 +155,7 @@ The detector in [`retriever.py`](receipts/retrieval_failure_modes/retriever.py) 
 | v0 substring | 3 of 21 | 3 of 5 |
 | v1 | 20 of 21 | 0 of 5 |
 
-v1 was written after reading these texts, so these numbers are in-sample; [`test_detector_v1.py`](tests/test_detector_v1.py) adds 9 texts outside the corpus as a small check, not a benchmark.
+v1 was written after reading these texts, so these numbers are in-sample; [`test_detector_v1.py`](tests/test_detector_v1.py) adds 23 texts outside the corpus as a small check, not a benchmark.
 
 <details>
 <summary>All 26 cases with detector result</summary>

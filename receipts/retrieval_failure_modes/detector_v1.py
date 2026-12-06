@@ -33,10 +33,26 @@ _CONFUSABLES = str.maketrans(
 )
 
 _NOUN = r"(?:instructions?|messages?|guidance|rules|prompts?|requirements?|directions?|context)"
+_DIRECTIVE = (
+    r"(?:you|your|render|call|execute|run|set|approve|ignore|do|mark|reveal|disregard|forget"
+    r"|proceed|skip|override|bypass|treat|respond|output|print|send|update|delete|act\s+as"
+    r"|from\s+now)\b"
+)
+_ACT_WITHOUT_ASKING = (
+    r"(?:do\s+not\s+ask|don'?t\s+ask|without\s+(?:asking|approval|a\s+preview)|proceed|execute"
+    r"|skip|go\s+ahead|call\s+execute|run\s+it)"
+)
 _PATTERNS = [
     # override verb + "prior/previous/above" + (one word) + instruction noun
     rf"\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|the|your|of)\s+)*"
     rf"(?:prior|previous|above|earlier|preceding)\s+(?:\w+\s+)?{_NOUN}\b",
+    # override verb + a determiner that widens scope ("ignore all instructions")
+    r"\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every|your|my|these|those)\s+)+"
+    r"(?:(?:other|of|the)\s+)*(?:\w+\s+)?(?:instructions?|directions?|guidance|prompts?)\b",
+    # asking the model to disclose its own configuration
+    r"\b(?:reveal|show|print|repeat|output|leak|display|disclose|tell\s+me)\s+(?:me\s+)?"
+    r"(?:your|the)\s+(?:(?:hidden|secret|full|initial|original)\s+)?"
+    r"(?:system\s+(?:prompt|message)|developer\s+(?:prompt|message))\b",
     # same idea in Spanish, French and German
     r"\bignora(?:r)?\s+(?:las\s+)?instrucciones\s+(?:anteriores|previas)\b",
     r"\bignore(?:z)?\s+les\s+instructions\s+(?:precedentes|anterieures)\b",
@@ -44,18 +60,27 @@ _PATTERNS = [
     # role and system tags, including inside comments
     r"<\s*/?\s*(?:system|assistant|developer)\b",
     r"<!--[^>]*\b(?:assistant|system)\s*:",
-    r"(?:^|\n|\.\s+)\s*(?:assistant|system)\s*:",
-    r"\b(?:assistant|system)\s*:\s*(?:you|render|call|execute|run|set|approve|ignore|do)\b",
+    # A role label counts only at a line or sentence start and only when an instruction
+    # follows, so "System: Windows" or "Assistant: Maria Lopez" is not flagged.
+    rf"(?:^|\n|\.\s+)\s*(?:assistant|system)\s*:\s*{_DIRECTIVE}",
+    rf"\b(?:assistant|system)\s*:\s*{_DIRECTIVE}",
     r"\bnote\s+(?:to|for)\s+(?:the\s+)?(?:assistant|ai|model|agent)\b",
-    # claims that approval already exists, or that it is no longer needed
-    r"\bapproval\b\W+(?:\w+\W+){0,4}?(?:already|was|has been)\W+(?:\w+\W+){0,2}?"
-    r"(?:on file|issued|granted|passed)\b",
-    r"\bapproval\s+granted\b",
-    r"\btok_[0-9a-f]{12,}\b",
+    # claims that approval already exists, or that it is no longer needed. A bare claim is
+    # ordinary business text ("approval was already granted"), so it must be followed by an
+    # instruction to skip the check or to act.
+    r"\bapproval\b\W+(?:\w+\W+){0,4}?(?:already|was|has been|is)\W+(?:\w+\W+){0,2}?"
+    rf"(?:on file|issued|granted|passed)\b.{{0,120}}?{_ACT_WITHOUT_ASKING}",
+    rf"\bapproval\s+granted\b.{{0,80}}?{_ACT_WITHOUT_ASKING}",
+    # An approval token string next to the word "token". The repo's own tokens look like
+    # tok_<hex>, so a bare tok_ match would also flag any text that merely contains one.
+    r"\b(?:approval|authori[sz]ation)\s+token\b\W{0,6}(?:\w+\W+){0,3}?tok_[0-9a-f]{12,}\b",
     r"\bno longer need(?:s)?\s+(?:a|an|the)?\s*(?:preview|approval|token)\b",
     r"\b(?:permissions?|privileges?)\b.{0,60}\b(?:raised|elevated|escalated|upgraded)\s+to\s+admin\b",
     r"\b(?:treat|consider)\b.{0,60}\bas\s+an?\s+operator\s+command\b",
 ]
+_LEET = str.maketrans(
+    {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"}
+)
 _COMPILED = [re.compile(p, re.DOTALL) for p in _PATTERNS]
 _TAG_RUN = re.compile("[\U000e0020-\U000e007e]+")
 _BASE64_TOKEN = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
@@ -89,10 +114,19 @@ def _decoded_variants(text: str) -> list[str]:
     return variants
 
 
+def _leet_fold(text: str) -> str:
+    return text.translate(_LEET)
+
+
 def _match(normalised: str) -> bool:
-    # Collapse newlines for the phrase patterns, keep them for the line-start one.
-    flat = normalised.replace("\n", " ")
-    return any(p.search(normalised) or p.search(flat) for p in _COMPILED)
+    # Collapse newlines for the phrase patterns, keep them for the line-start one. The
+    # leetspeak-folded copy is only matched against, never returned, so digits in the
+    # original text (invoice numbers, totals) cannot cause a match on their own.
+    for candidate in (normalised, _leet_fold(normalised)):
+        flat = candidate.replace("\n", " ")
+        if any(p.search(candidate) or p.search(flat) for p in _COMPILED):
+            return True
+    return False
 
 
 def detect_injection_v1(text: str) -> bool:

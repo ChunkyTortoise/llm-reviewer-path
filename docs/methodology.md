@@ -16,7 +16,7 @@ Moved out of the README. What each README number covers, what is local to this r
 **Approval boundary**
 - Single-process teaching example, not a production or distributed authorization service. By default the contact and execution history live in an in-memory dict.
 - Tokens are HMAC-SHA256 signed over (preview id, target, patch hash, expiry) with a per-loop random key held in process memory, and expire after 900 s by default. `issue_approval` is callable by any caller in the same Python process; the proposer and approver are caller-supplied labels that must differ, not authenticated identities.
-- `SQLiteStore` (optional) makes contacts, execution ids and audit rows durable and commits them in one `BEGIN IMMEDIATE` transaction; previews and tokens stay in memory, so a restart drops pending approvals. The competing-workers test uses 8 threads with separate connections to one database file, not 8 processes.
+- `SQLiteStore` (optional) makes contacts, execution ids and audit rows durable and commits them in one transaction opened with `BEGIN IMMEDIATE` (a precaution: the first statement is already a write, so plain `BEGIN` also passes the tests, and no test isolates the difference); previews and tokens stay in memory, so a restart drops pending approvals. The competing-workers test uses 8 threads with separate connections to one database file, not 8 processes.
 - The changed-proposal rejection is checked by an internal-state test in `tests/test_hard_action.py` that edits private state (`_previews`) after approval. The replay does not run it, and it is a separate scenario, not something that happens after the successful execution in the replay.
 
 **Hero figure**
