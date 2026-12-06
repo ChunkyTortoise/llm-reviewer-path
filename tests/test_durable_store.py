@@ -111,3 +111,46 @@ def test_a_second_loop_on_the_same_database_reports_a_duplicate(tmp_path: Path) 
     assert second.get_contact("ada")["city"] == "LA"
     first.close()
     second.close()
+
+
+def test_a_raising_apply_once_leaves_no_execute_once_entry_in_the_loop_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SQLiteStore(tmp_path / "contacts.db")
+    loop = ActionLoop(store=store)
+    pid = str(loop.propose_update("ada", {"city": "LA"})["preview_id"])
+    token = loop.issue_approval(pid)
+    original = store.apply_once
+
+    def boom(*args: object, **kwargs: object) -> bool:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(store, "apply_once", boom)
+    with pytest.raises(RuntimeError):
+        loop.execute(pid, token)
+    assert "execute_once" not in [e["kind"] for e in loop.audit]
+    assert loop.search_contact("ada")["city"] == "NY"
+
+    # Nothing was marked executed, so a retry after the fault applies and is recorded once.
+    monkeypatch.setattr(store, "apply_once", original)
+    assert loop.execute(pid, token) == {"status": "execute_once"}
+    assert [e["kind"] for e in loop.audit].count("execute_once") == 1
+    store.close()
+
+
+def test_a_keyboard_interrupt_from_apply_once_also_removes_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SQLiteStore(tmp_path / "contacts.db")
+    loop = ActionLoop(store=store)
+    pid = str(loop.propose_update("ada", {"city": "LA"})["preview_id"])
+    token = loop.issue_approval(pid)
+
+    def interrupted(*args: object, **kwargs: object) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(store, "apply_once", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        loop.execute(pid, token)
+    assert "execute_once" not in [e["kind"] for e in loop.audit]
+    store.close()

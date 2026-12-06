@@ -63,4 +63,4 @@ uv run mypy --strict receipts tests
 uv run ruff check receipts tests
 ```
 
-The full suite currently collects 170 tests (149 pass, 21 strict xfail). Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. The terminal GIF was re-recorded on 2026-12-05 with `vhs docs/demo.tape` and shows 149 passed, 21 xfailed.
+The full suite currently collects 191 tests (170 pass, 21 strict xfail). Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. The terminal GIF was re-recorded on 2026-12-05 with `vhs docs/demo.tape` and shows 149 passed, 21 xfailed, the count before the review follow-up tests were added.

@@ -49,6 +49,14 @@ def _patch_digest(patch: dict[str, str]) -> str:
     return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
+def _token_expiry(token: str) -> int | None:
+    """Expiry encoded in a `tok_<12 hex><mac>` token, or None if it is malformed."""
+    try:
+        return int(token[4:16], 16) if token.startswith("tok_") else None
+    except ValueError:
+        return None
+
+
 class ActionLoop:
     """Approval-bound write path.
 
@@ -210,8 +218,12 @@ class ActionLoop:
             )
             raise ApprovalError("untrusted approval")
         approved = self._approved_specs[preview_id]
-        expires_at = int(expected[4:16], 16)
-        if not hmac.compare_digest(self._sign(preview_id, approved, expires_at), expected):
+        # Verify the signature of the token the caller presented, not the stored copy.
+        expires_at = _token_expiry(approval)
+        if expires_at is None or not hmac.compare_digest(
+            self._sign(preview_id, approved, expires_at).encode("utf-8"),
+            approval.encode("utf-8"),
+        ):
             self._record_execute(
                 "denied_untrusted_approval",
                 preview_id,
@@ -246,17 +258,23 @@ class ActionLoop:
             return {"status": "duplicate_retry_suppressed"}
         # Recorded before the write: if the audit entry cannot be made, nothing is written.
         entry = self._record_execute("execute_once", preview_id, presented=True, accepted=True)
-        if self._store is not None:
-            applied = self._store.apply_once(preview_id, spec["query"], spec["patch"], entry)
-            if not applied:
-                # Another worker applied this execution id first; the store logged the duplicate.
-                self._audit.pop()
-                self._record_execute(
-                    "duplicate_retry_suppressed", preview_id, presented=True, accepted=True
-                )
-                self._executed.add(preview_id)
-                return {"status": "duplicate_retry_suppressed"}
-        else:
-            self._contacts[spec["query"]].update(spec["patch"])
+        try:
+            if self._store is not None:
+                applied = self._store.apply_once(preview_id, spec["query"], spec["patch"], entry)
+            else:
+                self._contacts[spec["query"]].update(spec["patch"])
+                applied = True
+        except BaseException:
+            # The write did not happen, so the in-memory record must not claim it did.
+            self._audit.pop()
+            raise
+        if not applied:
+            # Another worker applied this execution id first; the store logged the duplicate.
+            self._audit.pop()
+            self._record_execute(
+                "duplicate_retry_suppressed", preview_id, presented=True, accepted=True
+            )
+            self._executed.add(preview_id)
+            return {"status": "duplicate_retry_suppressed"}
         self._executed.add(preview_id)
         return {"status": "execute_once"}

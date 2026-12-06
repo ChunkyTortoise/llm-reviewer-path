@@ -71,7 +71,8 @@ def parse_candidate(raw: object, allowed: frozenset[str | None]) -> dict[str, st
     if not isinstance(outputs, dict):
         raise CandidateFormatError("candidate needs an 'outputs' object")
     for case_id, label in outputs.items():
-        if label not in allowed:
+        # Type check first: an unhashable label (list, dict) would raise TypeError in `in`.
+        if not (label is None or isinstance(label, str)) or label not in allowed:
             raise CandidateFormatError(f"{case_id}: unknown label {label!r}")
     return dict(outputs)
 
@@ -103,6 +104,8 @@ def load_candidate(path: Path) -> dict[str, str | None]:
     allowed: frozenset[str | None] = frozenset(load_gold().values())
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise CandidateFormatError(f"not valid UTF-8 text: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise CandidateFormatError(f"not valid JSON: {exc}") from exc
     return parse_candidate(raw, allowed)

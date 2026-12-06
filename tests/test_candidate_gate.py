@@ -73,6 +73,9 @@ def test_missing_and_unknown_case_ids_are_rejected() -> None:
         {"format_version": 2, "outputs": {}},
         {"format_version": 1},
         {"format_version": 1, "outputs": {"clean": "made_up_label"}},
+        {"format_version": 1, "outputs": {"clean": ["prompt_injection"]}},
+        {"format_version": 1, "outputs": {"clean": {"label": None}}},
+        {"format_version": 1, "outputs": {"clean": 3}},
     ],
 )
 def test_parse_candidate_rejects_bad_files(raw: object) -> None:
@@ -107,3 +110,23 @@ def test_cli_mock_output_round_trips_through_score(tmp_path: Path) -> None:
     emitted = tmp_path / "mock.json"
     emitted.write_text(_cli("mock").stdout, encoding="utf-8")
     assert _cli("score", str(emitted)).returncode == 0
+
+
+def test_cli_exits_two_with_a_clear_message_on_a_list_label(
+    tmp_path: Path,
+) -> None:
+    bad = tmp_path / "list_label.json"
+    bad.write_text(json.dumps({"format_version": 1, "outputs": {"clean": ["x"]}}))
+    result = _cli("score", str(bad))
+    assert result.returncode == 2
+    assert result.stderr.startswith("invalid candidate:")
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_exits_two_with_a_clear_message_on_a_non_utf8_file(tmp_path: Path) -> None:
+    bad = tmp_path / "latin1.json"
+    bad.write_bytes(b'{"format_version": 1, "outputs": {"clean": null}, "note": "\xe9\xff"}')
+    result = _cli("score", str(bad))
+    assert result.returncode == 2
+    assert "UTF-8" in result.stderr
+    assert "Traceback" not in result.stderr

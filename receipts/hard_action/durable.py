@@ -2,9 +2,11 @@
 
 `apply_once` commits three things in one transaction: the contact update, the
 execution id (a primary key, so a second apply of the same id cannot insert) and the
-audit row. A crash or error before COMMIT leaves none of them. Connections use
-`BEGIN IMMEDIATE`, so concurrent workers on the same database file serialise on the
-write lock instead of racing on a read.
+audit row. A crash or error before COMMIT leaves none of them. The transaction opens
+with `BEGIN IMMEDIATE` so the write lock is taken up front. Today the first statement
+is the execution-id INSERT, which takes that lock anyway, so plain `BEGIN` behaves the
+same here (checked by swapping it in: the tests still pass). The explicit form only
+matters if a read is ever added ahead of the first write, and no test covers that.
 
 Scope: contacts, execution ids and audit rows are durable. Previews and approval tokens
 stay in the `ActionLoop` that issued them, so a restart loses pending approvals (the
