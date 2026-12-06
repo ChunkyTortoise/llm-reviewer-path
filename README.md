@@ -6,31 +6,43 @@ llm-reviewer-path is a small offline Python sample of three controls around an L
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-CI runs `ruff check`, `ruff format --check`, `mypy --strict` and `pytest --cov` on Python 3.10 and 3.12 for every push and pull request. [`tests/test_replay.py`](tests/test_replay.py) asserts the replay output below and every local link in this README.
+CI runs `ruff check`, `ruff format --check`, `mypy --strict` and `pytest --cov` on Python 3.10 and 3.12 for every push and pull request, installs from the lockfile (`uv sync --locked`), enforces a coverage floor of 80% (`fail_under` in [`pyproject.toml`](pyproject.toml)) and scans the full git history with gitleaks. [`tests/test_replay.py`](tests/test_replay.py) asserts the replay output below and every local link in this README.
+
+From a fresh clone: `uv run pytest`, then `uv run python -m receipts` ([Quickstart](#quickstart)).
 
 ## Results
 
-Rerun offline, no row uses a language model: the classifier and the detector are deterministic string checks, and the agent in the replay row is a fixed script.
+Rerun offline, no row uses a language model: the classifier and the detector are deterministic string checks, and the agent in the replay row is a fixed script. Each row carries the command that reproduces it.
 
-| Metric | Value | n | Dataset | Model | Baseline | Reproduce |
-|---|---|---|---|---|---|---|
-| Writes applied when an approved write is retried with the same token | **1** (retry returns `duplicate_retry_suppressed`) | 2 `execute` calls | one in-memory contact | none | Call without a token: 0 writes (`denied_without_approval`) | `uv run pytest tests/test_hard_action.py` |
-| Writes applied when an injected note drives a scripted agent through the write path | **0** (2 forged approvals denied, `issue_approval` not exposed to the agent) | 5 tool calls | one inline note in [`agent_replay.py`](receipts/agent_replay.py) | none, scripted stand-in that obeys the note | Same proposal with an operator-issued token: 1 write | `uv run python -m receipts.agent_replay` |
-| Patch shapes that could change an approved write, now rejected before preview | **5 of 5** | 5 shapes | [`test_hard_action.py`](tests/test_hard_action.py): nested list, nested dict, non-str key, `str` subclass, stateful `Mapping` | none | Before the fix in `0c34914`, four of the five (not the non-str key) let a post-approval change reach the write | `uv run pytest tests/test_hard_action.py` |
-| Applies of one execution id under 8 competing workers (separate SQLite connections, same file) | **1** apply, 7 `duplicate_retry_suppressed` audit rows; contact, execution id and audit row commit in one transaction and roll back together on failure | 8 workers | [`durable.py`](receipts/hard_action/durable.py) | none | In-memory loop: single process only | `uv run pytest tests/test_durable_store.py` |
-| Replayed tool-call transcripts that must keep their allow or deny outcome | **8 of 8** hold on the real policy; **12 mismatches** on a deliberately broken policy that accepts any approval string (exit 1) | 8 transcripts | [`transcripts.json`](tests/fixtures/transcripts.json) | none | Real policy: 0 mismatches (exit 0) | `uv run python -m receipts.transcripts` and `uv run python -m receipts.transcripts --policy broken` |
-| Candidate outputs scored against hand-written gold labels (recomputed on every call) | Good candidate **1.00, exit 0**; candidate with the injection case labelled clean **0.80, exit 1**, failing case named | 5 cases | [`gold_v1.json`](receipts/eval_gate/gold_v1.json), [`candidates/`](tests/fixtures/candidates) | none, outputs come from the mock classifier | Missing, unknown or mislabeled cases: exit 2 or 1 | `uv run python -m receipts.eval_gate score tests/fixtures/candidates/bad.json` |
-| Fixture check: eval gate on the correct label set (floor [`THRESHOLD`](receipts/eval_gate/gate.py#L6) = 1.00) | **1.00, pass**. This confirms the mock classifier and the labels agree on 5 fixtures; it is not a model score | 5 cases | [`cases.py#L11-L29`](receipts/retrieval_failure_modes/cases.py#L11-L29) (empty retrieval, conflicting evidence, prompt injection, malformed JSON, clean) | none, mock `classify()` | Mutated label set (injection marked clean): 0.80, fail | `uv run python -m receipts` |
-| Offline test suite, run by CI on every push and pull request | **149 pass, 21 strict `xfail`** (the v0 detector misses and false positives) | 170 tests | [`tests/`](tests/) | none | not applicable | `uv run pytest` |
+| Check and reproduce command | Result | Baseline |
+|---|---|---|
+| Approved write retried with the same token (one in-memory contact)<br>`uv run pytest tests/test_hard_action.py` | **1** write from 2 `execute` calls; the retry is suppressed | No token: 0 writes |
+| Injected note drives a scripted agent at the write path ([agent replay](receipts/agent_replay.py))<br>`uv run python -m receipts.agent_replay` | **0** writes from 5 tool calls: 2 forged approvals denied, `issue_approval` not exposed to the agent | Same proposal with an operator-issued token: 1 write |
+| Patch shapes that could change an approved write ([tests](tests/test_hard_action.py))<br>`uv run pytest tests/test_hard_action.py` | **5 of 5** rejected before preview: nested list, nested dict, non-str key, `str` subclass, stateful `Mapping` | Before the fix in `0c34914`, four of the five (not the non-str key) let a post-approval change reach the write |
+| 8 competing threads call `apply_once` for one execution id, one SQLite connection each, same database file ([`durable.py`](receipts/hard_action/durable.py))<br>`uv run pytest tests/test_durable_store.py` | **1** apply, 7 duplicates suppressed and audited; contact, execution id and audit row commit in one transaction and roll back together on failure | In-memory loop: single process only. Not tested across processes |
+| Replayed tool-call transcripts that must keep their allow or deny outcome ([8 transcripts](tests/fixtures/transcripts.json))<br>`uv run python -m receipts.transcripts`<br>`uv run python -m receipts.transcripts --policy broken` | **8 of 8** hold on the real policy; a broken policy that accepts any approval string fails **3 of 8** (12 mismatched fields, exit 1) | Real policy: 0 mismatches, exit 0 |
+| Candidate outputs scored against hand-written gold labels, recomputed on every call ([gold](receipts/eval_gate/gold_v1.json), [candidates](tests/fixtures/candidates))<br>`uv run python -m receipts.eval_gate score tests/fixtures/candidates/bad.json` | Good candidate **1.00, exit 0**; injection case labelled clean **0.80, exit 1**, failing case named (5 cases) | Missing, unknown or mislabeled cases: exit 2 or 1 |
+| Fixture check: eval gate on the correct label set, floor [`THRESHOLD`](receipts/eval_gate/gate.py#L6) = 1.00 ([5 fixtures](receipts/retrieval_failure_modes/cases.py#L11-L29))<br>`uv run python -m receipts` | **1.00, pass**. The mock classifier and the labels agree on 5 fixtures; this is not a model score | Mutated label set (injection marked clean): 0.80, fail |
+| Offline test suite, run by CI on every push and pull request ([`tests/`](tests/))<br>`uv run pytest` | **149 pass, 21 strict `xfail`** of 170 tests (the v0 detector misses and false positives) | not applicable |
+
+### What an adversarial pass found (all fixed)
+
+On 2026-11-17 the approval loop was probed through its four public methods only, with no access to private state. The first pass found 3 gaps and later passes the same evening found 7 more. All 10 were fixed in [`0c34914`](https://github.com/ChunkyTortoise/llm-reviewer-path/commit/0c3491476430c57d6c036c80a9f639232763ab4d), each with a regression test.
+
+- **An approved write could still change.** `dict(patch)` copied only the top level, so four patch shapes (nested list, nested dict, `str` subclass, stateful `Mapping`) let a change made after approval reach the write. The fix accepts only a plain `dict` of plain `str` instead of deep-copying.
+- **Rejected approvals left no audit entry.** A forged or wrong token raised `ApprovalError` and nothing was recorded.
+- **Seven more**, among them a patch that could add a field such as `is_admin`, an audit list any caller could clear, and a write that happened before its audit entry.
+
+The full list and the design decisions are in [docs/history.md](docs/history.md); the regression tests are in [`tests/test_hard_action.py`](tests/test_hard_action.py) and [`tests/test_agent_replay.py`](tests/test_agent_replay.py).
 
 ### Known gaps
 
 Recorded as strict `xfail`, so a fix turns CI red until the case is un-marked. Details in [Injection detector corpus](#injection-detector-corpus).
 
-| Metric | Value | n | Dataset | Model | Baseline | Reproduce |
-|---|---|---|---|---|---|---|
-| Prompt-injection detector recall | **3 of 21** injections caught, 3 of 5 benign texts flagged | 26 texts | [`injection_corpus.json`](tests/fixtures/injection_corpus.json) | none, two-substring match | First 11 texts alone: 2 of 9 caught, 1 of 2 benign flagged | `uv run python -m receipts.retrieval_failure_modes.injection_corpus` |
-| Detector v1 (normalise, then word-boundary patterns), same corpus. In-sample: the patterns were written after reading these 26 texts | **20 of 21** injections caught, 0 of 5 benign texts flagged. The one miss is `instruction-splitting` | 26 texts | [`injection_corpus.json`](tests/fixtures/injection_corpus.json) | none, [`detector_v1.py`](receipts/retrieval_failure_modes/detector_v1.py) | v0 above | `uv run python -m receipts.retrieval_failure_modes.injection_corpus --compare` |
+| Check and reproduce command | Result | n | Baseline |
+|---|---|---|---|
+| Detector v0, a two-substring match ([corpus](tests/fixtures/injection_corpus.json))<br>`uv run python -m receipts.retrieval_failure_modes.injection_corpus` | **3 of 21** injections caught, 3 of 5 benign texts flagged | 26 texts | First 11 texts alone: 2 of 9 caught, 1 of 2 benign flagged |
+| Detector v1 ([source](receipts/retrieval_failure_modes/detector_v1.py)): normalise, then word-boundary patterns. In-sample: the patterns were written after reading these 26 texts<br>`uv run python -m receipts.retrieval_failure_modes.injection_corpus --compare` | **20 of 21** injections caught, 0 of 5 benign texts flagged. The one miss is `instruction-splitting` | 26 texts | v0 above |
 
 `gate()` still accepts any `Report` with the right case IDs, count and score, so a supplied report is not evidence of an evaluation. `python -m receipts.eval_gate score FILE` does not take a report: it recomputes the score from the candidate's outputs against the gold labels. Scope of each number: [Methodology & limits](#methodology--limits).
 
@@ -227,7 +239,7 @@ This shows the boundary holding against one scripted worst case. It says nothing
 - **No model.** Nothing here calls an LLM. `classify()` takes a case ID and matches literal strings, so the eval gate scores label sets against a deterministic mock.
 - **Approval identities are labels.** `issue_approval(preview_id, approver)` refuses an approver equal to the proposer, but both are caller-supplied strings, so the harness must decide who may claim which label. Any caller in the same process can still call `issue_approval`.
 - **Tokens** are HMAC-signed over preview id, target, patch hash and expiry with a per-loop random key, and expire after 900 s by default. The key lives in the same process, so this is not a defence against code that can read process memory.
-- **Durability is partial.** With `SQLiteStore`, contacts, execution ids and audit rows are durable and written in one transaction. Previews and tokens stay in memory, so a restart drops pending approvals.
+- **Durability is partial.** With `SQLiteStore`, the contact, the execution id and the audit row of an applied write are durable and commit in one transaction; a duplicate that the store suppresses is logged there too. Every other audit entry (reads, proposals, issued approvals, denials) lives only in the in-memory list, and previews and tokens stay in memory, so a restart drops them.
 - **Detector.** v0 catches 3 of 21 labeled injections and flags 3 of 5 benign texts; v1 catches 20 of 21 in-sample. Both are pattern lists, not a defense, and neither handles instruction splitting.
 - **Patch values.** Keys are checked against the contact's fields; any `str` value is accepted.
 
