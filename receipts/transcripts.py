@@ -3,12 +3,15 @@
 Each transcript in `tests/fixtures/transcripts.json` is a list of model tool calls with
 the expected status and an allow or deny decision for each, and the contact's final city.
 `run_transcript` replays one against a policy (a factory returning an `ActionLoop`) and
-returns the mismatches. `python -m receipts.transcripts` exits 1 on any mismatch;
-`--policy broken` runs the same transcripts against `AcceptAnyApprovalLoop`, which must fail.
+returns the mismatches. `python -m receipts.transcripts` exits 1 on any mismatch and
+exits 2 on an unknown argument, so a typo cannot report success. Its last line names how
+many transcripts failed and how many fields mismatched. `--policy broken` runs the same
+transcripts against `AcceptAnyApprovalLoop`, which must fail.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from collections.abc import Callable
@@ -111,13 +114,32 @@ def run_all(policy: Policy, transcripts: list[Transcript] | None = None) -> list
     return [p for t in transcripts for p in run_transcript(policy, t)]
 
 
+_POLICIES: dict[str, Policy] = {"real": ActionLoop, "broken": AcceptAnyApprovalLoop}
+
+
 def main(argv: list[str]) -> int:
-    policy: Policy = AcceptAnyApprovalLoop if argv == ["--policy", "broken"] else ActionLoop
-    problems = run_all(policy)
-    count = len(load_transcripts())
+    parser = argparse.ArgumentParser(
+        prog="python -m receipts.transcripts",
+        description="Replay the fixed tool-call transcripts against an approval policy.",
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--policy",
+        choices=list(_POLICIES),
+        default="real",
+        help="real is the shipped ActionLoop; broken accepts any string as an approval "
+        "and must exit 1 (default: real)",
+    )
+    # argparse exits 2 with usage on stderr for an unknown flag or value.
+    args = parser.parse_args(argv)
+    policy = _POLICIES[args.policy]
+    transcripts = load_transcripts()
+    results = [run_transcript(policy, transcript) for transcript in transcripts]
+    problems = [problem for result in results for problem in result]
     for problem in problems:
         print(f"MISMATCH {problem}")
-    print(f"{count} transcripts, {len(problems)} mismatches")
+    failed = sum(1 for result in results if result)
+    print(f"{len(transcripts)} transcripts, {failed} failed, {len(problems)} mismatches")
     return 1 if problems else 0
 
 
