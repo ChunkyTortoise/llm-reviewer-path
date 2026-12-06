@@ -29,4 +29,23 @@ Later passes the same evening closed seven more gaps, each with a test, also in 
 - A tool call of 100,000 nested brackets raised `RecursionError` out of the dispatcher.
 - The approved write happened before its `execute_once` audit entry, so a clock failure left a write with no entry. The entry is now recorded first.
 
+Each of the ten gaps and its regression test. The two dispatcher rows are in `tests/test_agent_replay.py`; the rest are in `tests/test_hard_action.py`.
+
+| Gap | Regression test |
+|---|---|
+| Shallow copies let an approved write change | `test_patch_with_non_str_values_is_rejected`, `test_str_subclass_patch_value_is_rejected`, `test_stateful_mapping_patch_is_rejected`, `test_caller_patch_cannot_change_approved_write`, `test_returned_preview_cannot_change_approved_write` |
+| Rejected approvals left no audit entry | `test_untrusted_approval_is_audited_and_raises_approval_error` |
+| Non-ASCII approval text raised `TypeError` | `test_untrusted_approval_is_audited_and_raises_approval_error` (its non-ASCII parameters) |
+| A patch could add a new field or overwrite the `ok` key | `test_patch_key_outside_contact_fields_is_rejected` |
+| A made-up preview id was written into the audit list | `test_execute_on_unknown_preview_raises_and_is_not_audited` |
+| The public audit list could be cleared or edited | `test_audit_record_cannot_be_rewritten_or_truncated_from_outside` |
+| Audit entries had no target, patch, reason or time | `test_audit_entries_are_structured_records_with_an_injected_clock` |
+| A non-string `query` raised `AttributeError` out of the dispatcher | `test_dispatch_refuses_unexposed_tools_and_bad_calls` |
+| 100,000 nested brackets raised `RecursionError` out of the dispatcher | `test_dispatch_refuses_unexposed_tools_and_bad_calls` (row id `deeply-nested-json`) |
+| The approved write happened before its audit entry | `test_failed_audit_write_leaves_the_contact_unchanged` |
+
 The same passes added `test_gate_fails_when_the_classifier_stops_detecting_injection`, which disables the injection check and asserts the gate closes on the correct label set (score 0.80).
+
+## Earlier verification (2026-10-01)
+
+The first recorded verification ran `python -m pytest` (36 passed) and `python -m receipts` in a reused virtual environment, with no packages installed for that run. CI has since exercised the fresh-environment route with locked dependencies.
