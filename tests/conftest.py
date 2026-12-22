@@ -1,0 +1,13 @@
+"""Expose the Postgres fixtures when psycopg is installed; otherwise skip those files.
+
+The no-uv quickstart installs pytest alone, and the offline suite must still run there.
+"""
+
+from importlib.util import find_spec
+
+collect_ignore: list[str] = []
+
+if find_spec("psycopg") is None:
+    collect_ignore = ["test_ledger_boundary.py", "test_ledger_failures.py"]
+else:
+    from tests.ledger_fixtures import database, ledger  # noqa: F401
