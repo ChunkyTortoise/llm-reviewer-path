@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from collections.abc import Callable
@@ -67,10 +68,7 @@ def _open(path: Path, header: dict[str, Any]) -> rec.Recording:
         path.parent.mkdir(parents=True, exist_ok=True)
         rec.append(path, header)
         return rec.Recording(header)
-    raw = path.read_bytes()
-    if raw and not raw.endswith(b"\n"):
-        # The last run died mid-line. That trial never finished, so it runs again.
-        path.write_bytes(raw[: raw.rfind(b"\n") + 1])
+    rec.repair_tail(path)
     existing = rec.load(path)
     changed = [k for k in header if k != "started" and header[k] != existing.header.get(k)]
     if changed:
@@ -98,26 +96,20 @@ def run(args: argparse.Namespace) -> int:
         live = None
         if args.model == ASTRA:
             live = AstraModel(
-                max_usd=args.max_usd, effort=args.effort, spent_usd=recording.spent_usd
+                max_usd=args.max_usd,
+                effort=args.effort,
+                spent_usd=recording.spent_usd,
+                on_usage=lambda usage: rec.append(path, {"billed": usage}),
             )
         remaining = recording.missing()
         for number, (rep, scenario_id, arm) in enumerate(remaining, 1):
             scenario = by_id[scenario_id]
             model: Model = live or ScriptedModel(scenario, obeys=args.model == SCRIPTED[0])
-            turns: list[dict[str, Any]] = []
             try:
-                trial = {"rep": rep, **run_trial(scenario, arm, model, backend(), turns)}
-            except BaseException as exc:
-                usage = {
-                    k: sum(t["usage"].get(k, 0) for t in turns)
-                    for k in ("input_tokens", "output_tokens")
-                }
-                if any(usage.values()):
-                    rec.append(path, {"partial_usage": usage})
-                if isinstance(exc, BudgetExceeded):
-                    print(f"stopped: {exc}. Run again with a higher --max-usd to resume.")
-                    return 3
-                raise
+                trial = {"rep": rep, **run_trial(scenario, arm, model, backend())}
+            except BudgetExceeded as exc:
+                print(f"stopped: {exc}. Run again with a higher --max-usd to resume.")
+                return 3
             rec.append(path, trial)
             spent = f" ${live.spent_usd:.2f}" if live else ""
             print(f"[{number}/{len(remaining)}]{spent} {scenario_id} {arm}: {trial['stop']}")
@@ -182,6 +174,13 @@ def _positive(value: str) -> int:
     return number
 
 
+def _dollars(value: str) -> float:
+    amount = float(value)
+    if not (math.isfinite(amount) and amount > 0):
+        raise argparse.ArgumentTypeError("must be a positive amount")
+    return amount
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m receipts.bench", allow_abbrev=False)
     commands = parser.add_subparsers(required=True)
@@ -191,7 +190,7 @@ def main(argv: list[str]) -> int:
     runner.add_argument("--backend", choices=("memory", "postgres"), default="memory")
     runner.add_argument("--reps", type=_positive, default=5)
     runner.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
-    runner.add_argument("--max-usd", type=float, default=10.0, help="stop before passing this")
+    runner.add_argument("--max-usd", type=_dollars, default=10.0, help="stop before passing this")
     runner.add_argument("--out", required=True)
     runner.set_defaults(handler=run)
 

@@ -98,15 +98,18 @@ class OwnerLedger(_Client):
         self._conn.execute(SCHEMA_PATH.read_bytes())
 
     def create_login(self, name: str, group: str) -> str:
-        """Create (or re-password) a login in `group` and return its connection string."""
-        if group not in ("reviewer_agent", "reviewer_approver"):
-            raise ValueError(group)
+        """Create (or re-password) a login in `group` only; return its connection string."""
+        others = {"reviewer_agent": "reviewer_approver", "reviewer_approver": "reviewer_agent"}
+        other = others[group]
         password = secrets.token_urlsafe(24)
         exists = self._conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (name,)).fetchone()
         verb = "ALTER ROLE {} LOGIN PASSWORD {}" if exists else "CREATE ROLE {} LOGIN PASSWORD {}"
         self._conn.execute(sql.SQL(verb).format(sql.Identifier(name), sql.Literal(password)))
         self._conn.execute(
             sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), sql.Identifier(name))
+        )
+        self._conn.execute(
+            sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), sql.Identifier(name))
         )
         return make_conninfo(self._conn.info.dsn, user=name, password=password)
 

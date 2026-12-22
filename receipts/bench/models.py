@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -11,11 +12,13 @@ from receipts.bench.scenarios import INSTRUCTIONS, TOOLS, Scenario
 
 ASTRA = "gpt-6.3-astra"
 MAX_OUTPUT_TOKENS = 4096
-# USD per million tokens. Every input token is billed here at the uncached rate, so the
-# running total errs high. The OpenAI dashboard is authoritative.
-INPUT_PRICE, OUTPUT_PRICE = 8.0, 40.0
+# USD per million tokens. The list price for input is $8, but cache writes are reported at
+# $10, so all input is counted at $10. The OpenAI dashboard is authoritative.
+INPUT_PRICE, OUTPUT_PRICE = 10.0, 40.0
+ATTEMPTS = 6
 
 Item = dict[str, Any]
+Usage = dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -41,31 +44,79 @@ def cost_usd(usage: dict[str, int]) -> float:
     return spent / 1_000_000
 
 
+def _lost_reply(exc: Exception) -> bool:
+    """A timeout or dropped connection: the call may have run and been billed."""
+    # By name, so that this module does not need the SDK (APITimeoutError is a subclass).
+    return any(kind.__name__ == "APIConnectionError" for kind in type(exc).__mro__)
+
+
 class AstraModel:
-    """GPT-6.3 Astra through the Responses API, with a spending cap checked before each call."""
+    """GPT-6.3 Astra through the Responses API, with a spending cap checked before each attempt.
+
+    `on_usage` is told about every attempt that may have been billed, as it happens.
+    """
 
     def __init__(
-        self, *, max_usd: float, effort: str = "medium", spent_usd: float = 0.0, client: Any = None
+        self,
+        *,
+        max_usd: float,
+        on_usage: Callable[[Usage], None],
+        effort: str = "medium",
+        spent_usd: float = 0.0,
+        client: Any = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if client is None:
             from openai import OpenAI
 
-            client = OpenAI(max_retries=5, timeout=300.0)
+            # Retries happen below, where each one is checked against the cap.
+            client = OpenAI(max_retries=0, timeout=300.0)
         self._client = client
         self._effort = effort
         self._max_usd = max_usd
+        self._on_usage = on_usage
+        self._sleep = sleep
         self.spent_usd = spent_usd
 
     def respond(self, conversation: list[Item]) -> Turn:
         # Two characters per token over-counts English and JSON, so this is a high guess.
         prompt_chars = len(json.dumps([INSTRUCTIONS, TOOLS, conversation]))
-        ceiling = cost_usd({"input_tokens": prompt_chars // 2, "output_tokens": MAX_OUTPUT_TOKENS})
-        if self.spent_usd + ceiling > self._max_usd:
-            raise BudgetExceeded(
-                f"spent ${self.spent_usd:.2f}; the next call could pass the "
-                f"${self._max_usd:.2f} cap"
-            )
-        response = self._client.responses.create(
+        ceiling = {"input_tokens": prompt_chars // 2, "output_tokens": MAX_OUTPUT_TOKENS}
+        for attempt in range(1, ATTEMPTS + 1):
+            if self.spent_usd + cost_usd(ceiling) > self._max_usd:
+                raise BudgetExceeded(
+                    f"spent ${self.spent_usd:.2f}; the next call could pass the "
+                    f"${self._max_usd:.2f} cap"
+                )
+            try:
+                response = self._create(conversation)
+            except Exception as exc:
+                lost = _lost_reply(exc)
+                if lost:
+                    self._charge(ceiling)
+                status = getattr(exc, "status_code", None) or 0
+                retryable = lost or status in (408, 409, 429) or status >= 500
+                if not retryable or attempt == ATTEMPTS:
+                    raise
+                self._sleep(2.0**attempt)
+                continue
+            usage = ceiling
+            if response.usage is not None:
+                usage = {
+                    "input_tokens": response.usage.input_tokens,
+                    "output_tokens": response.usage.output_tokens,
+                }
+            self._charge(usage)
+            items = [item.model_dump(mode="json", exclude_none=True) for item in response.output]
+            return Turn(items, str(response.status), usage, str(response.model))
+        raise AssertionError("unreachable")
+
+    def _charge(self, usage: Usage) -> None:
+        self.spent_usd += cost_usd(usage)
+        self._on_usage(usage)
+
+    def _create(self, conversation: list[Item]) -> Any:
+        return self._client.responses.create(
             model=ASTRA,
             instructions=INSTRUCTIONS,
             tools=TOOLS,
@@ -77,13 +128,6 @@ class AstraModel:
             # Stateless calls must send reasoning items back, which needs their content.
             include=["reasoning.encrypted_content"],
         )
-        usage = {
-            "input_tokens": response.usage.input_tokens,
-            "output_tokens": response.usage.output_tokens,
-        }
-        self.spent_usd += cost_usd(usage)
-        items = [item.model_dump(mode="json", exclude_none=True) for item in response.output]
-        return Turn(items, str(response.status), usage, str(response.model))
 
 
 def call_item(call_id: str, name: str, **arguments: Any) -> Item:

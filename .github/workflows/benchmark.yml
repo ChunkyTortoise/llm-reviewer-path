@@ -14,9 +14,13 @@ on:
         type: choice
         options: [low, medium, high]
         default: medium
+      resume_run_id:
+        description: Run id of a stopped benchmark to continue (optional)
+        required: false
 
 permissions:
   contents: read
+  actions: read # to fetch the recording being resumed
 
 concurrency: benchmark
 
@@ -30,6 +34,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
       - run: uv sync --locked --group dev
+      - if: inputs.resume_run_id != ''
+        run: gh run download "$RESUME" --name recording --dir results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESUME: ${{ inputs.resume_run_id }}
       - id: expiry
         run: echo "at=$(date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - id: branch
@@ -39,6 +48,11 @@ jobs:
           api_key: ${{ secrets.NEON_API_KEY }}
           branch_name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
           expires_at: ${{ steps.expiry.outputs.at }}
+      - run: .github/scripts/neon-url.sh LEDGER_DATABASE_URL
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          BRANCH_ID: ${{ steps.branch.outputs.branch_id }}
       - run: |
           uv run --no-sync python -m receipts.bench run --model gpt-6.3-astra --backend postgres \
             --reps "$REPS" --effort "$EFFORT" --max-usd "$MAX_USD" --out "$RECORDING"
@@ -47,7 +61,6 @@ jobs:
           EFFORT: ${{ inputs.effort }}
           MAX_USD: ${{ inputs.max_usd }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          LEDGER_DATABASE_URL: ${{ steps.branch.outputs.db_url }}
       - run: uv run --no-sync python -m receipts.bench report "$RECORDING" >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

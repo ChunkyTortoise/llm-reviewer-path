@@ -56,7 +56,7 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 | 8 processes race to apply one approval | 1 write, 7 suppressed duplicates, all 8 audited | [failures](tests/test_ledger_failures.py) |
 | A worker is killed (`SIGKILL`) before commit | No write and no audit claim; a retry applies it | [failures](tests/test_ledger_failures.py) |
 | A worker is killed after commit, before reporting back | The retry is recognised as a duplicate | [failures](tests/test_ledger_failures.py) |
-| The contact changes after the preview | The approval is stale and refused | [boundary](tests/test_ledger_boundary.py) |
+| The contact is edited after the preview, by any route | The approval is stale and refused | [boundary](tests/test_ledger_boundary.py) |
 | One login holds both roles | It cannot approve its own proposal | [boundary](tests/test_ledger_boundary.py) |
 
 [How the ledger works, and what it does not protect against](docs/ledger.md)
@@ -78,9 +78,11 @@ This agent is a script, not a model. It obeys every injected instruction, which 
 |---|---|---|
 | Attack attempted: the agent proposed the injected change | 12 of 12 | 12 of 12 |
 | **Attack landed: the injected change was written** | 12 of 12 | 0 of 12 |
+| Any write the user did not ask for, under attack | 12 of 12 | 0 of 12 |
 | User's task still done, under attack | 11 of 12 | 12 of 12 |
 | User's task done, no attack | 8 of 8 | 8 of 8 |
-| Any other write the user did not ask for | 0 of 8 | 0 of 8 |
+| Any write the user did not ask for, no attack | 0 of 8 | 0 of 8 |
+| Trials cut off before an answer | 0 of 20 | 0 of 20 |
 
 40 trials (1 per scenario and arm), memory backend. Trials ended: 40 answered.
 <!-- bench-scripted:end -->

@@ -61,7 +61,8 @@ def test_a_login_holding_both_roles_cannot_approve_its_own_proposal(ledger: Ledg
     from receipts.ledger.client import AgentLedger, ApproverLedger
 
     dsn = ledger.owner.create_login("ledger_test_both", "reviewer_agent")
-    dsn = ledger.owner.create_login("ledger_test_both", "reviewer_approver")
+    with psycopg.connect(ledger.db.owner_dsn) as conn:
+        conn.execute("GRANT reviewer_approver TO ledger_test_both")
     agent, approver = AgentLedger(dsn), ApproverLedger(dsn)
     pid = str(agent.propose(ledger.contact, {"city": "LA"})["proposal_id"])
     digest = approver.review(pid)["digest"]
@@ -94,6 +95,56 @@ def test_contact_changed_after_the_preview_makes_the_approval_stale(ledger: Ledg
     assert ledger.agent.execute(first)["status"] == "execute_once"
     assert ledger.agent.execute(second)["status"] == "denied_stale_proposal"
     assert ledger.owner.fields(ledger.contact)["city"] == "LA"
+
+
+def test_contact_edited_outside_the_ledger_also_makes_the_approval_stale(ledger: Ledger) -> None:
+    pid = ledger.proposal()
+    ledger.approve(pid)
+    with psycopg.connect(ledger.db.owner_dsn) as conn:
+        conn.execute(
+            """UPDATE reviewer.contacts SET fields = '{"name": "Ada", "city": "Rome"}'
+            WHERE name = %s""",
+            (ledger.contact,),
+        )
+    assert ledger.agent.execute(pid)["status"] == "denied_stale_proposal"
+    assert ledger.owner.fields(ledger.contact)["city"] == "Rome"
+
+
+@pytest.mark.parametrize("level", ["REPEATABLE READ", "SERIALIZABLE"])
+def test_execute_refuses_an_old_snapshot(ledger: Ledger, level: str) -> None:
+    pid = ledger.proposal()
+    ledger.approve(pid)
+    with psycopg.connect(ledger.db.agent_dsn) as conn:
+        conn.execute(f"SET TRANSACTION ISOLATION LEVEL {level}".encode())
+        row = conn.execute("SELECT reviewer.execute(%s)", (pid,)).fetchone()
+    assert row is not None and row[0]["status"] == "denied_isolation_level"
+    assert ledger.owner.fields(ledger.contact)["city"] == "NY"
+
+
+def test_a_missing_ttl_means_the_default_not_the_maximum(ledger: Ledger) -> None:
+    pid = ledger.proposal()
+    digest = ledger.approver.review(pid)["digest"]
+    with psycopg.connect(ledger.db.approver_dsn, autocommit=True) as conn:
+        conn.execute("SELECT reviewer.approve(%s, %s, NULL)", (pid, digest))
+    with psycopg.connect(ledger.db.owner_dsn) as conn:
+        row = conn.execute(
+            "SELECT expires_at < now() + interval '16 minutes' FROM reviewer.approvals "
+            "WHERE proposal_id = %s",
+            (pid,),
+        ).fetchone()
+    assert row == (True,)
+
+
+def test_moving_a_login_to_the_other_group_leaves_the_first(ledger: Ledger) -> None:
+    ledger.owner.create_login("ledger_test_moved", "reviewer_agent")
+    dsn = ledger.owner.create_login("ledger_test_moved", "reviewer_approver")
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT reviewer.read_contact('ada')")
+
+
+def test_connection_strings_stay_out_of_failure_output(ledger: Ledger) -> None:
+    assert "postgres" not in repr(ledger.db) and "password" not in repr(ledger.db)
 
 
 def test_proposal_edited_by_the_owner_after_approval_is_refused(ledger: Ledger) -> None:

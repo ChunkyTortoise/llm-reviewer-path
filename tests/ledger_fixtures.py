@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pytest
 
@@ -18,9 +18,10 @@ from receipts.ledger.client import AgentLedger, ApproverLedger, OwnerLedger
 
 @dataclass(frozen=True)
 class Database:
-    owner_dsn: str
-    agent_dsn: str
-    approver_dsn: str
+    # Kept out of the repr: pytest prints fixtures when a test fails, and CI logs are public.
+    owner_dsn: str = field(repr=False)
+    agent_dsn: str = field(repr=False)
+    approver_dsn: str = field(repr=False)
 
 
 @dataclass(frozen=True)

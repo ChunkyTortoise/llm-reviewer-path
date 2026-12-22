@@ -16,8 +16,8 @@ The functions are `SECURITY DEFINER` with a fixed `search_path`. They take ident
 
 - **An approval is a row, not a token.** The in-process [`ActionLoop`](../receipts/hard_action/loop.py) hands out a signed token, which something must then carry. Here nothing is carried, so nothing can be leaked or forged.
 - **The approver names the content.** `review` returns a digest of the proposal, contact, patch and starting version, and `approve` must send it back. An id alone is not accepted.
-- **Refusals are returned, not raised.** An exception would roll back the audit row that records it.
-- **A changed contact makes an approval stale.** The approver saw old and new values. If the old ones moved, `execute` refuses.
+- **Refusals are returned, not raised.** An exception would roll back the audit row that records it. `execute` also refuses any isolation level but read committed, because an old snapshot could hide a newer approval.
+- **A changed contact makes an approval stale.** The approver saw old and new values. If the contact is edited by any route before the write, `execute` refuses.
 - **One write per proposal.** A row lock makes competing workers wait their turn, and the primary key on `executions` makes a second apply impossible even without it.
 - **History is append-only.** Triggers refuse updates, deletes and truncation on `proposals`, `approvals` and `audit`.
 
@@ -26,6 +26,8 @@ The functions are `SECURITY DEFINER` with a fixed `search_path`. They take ident
 - A careless approver, or an approver login used by the agent's own service.
 - The schema owner or a superuser. The audit log is append-only, not tamper-evident.
 - Values that are valid text but wrong. The patch check covers shape and field names, not meaning.
+- **Audit rows for reads and refusals can be rolled back.** The agent client commits each call, but an agent running its own SQL can wrap calls in a transaction and roll it back, which hides the probing. It cannot hide a write this way, because the write is undone too.
+- **Expiry is checked when `execute` runs, not at commit.** An agent holding a transaction open can commit an approved change after it expires, and can block work on that contact meanwhile. Only content the approver really approved can land.
 - Reads: `read_contact` returns any contact by name.
 
 ## Using Neon

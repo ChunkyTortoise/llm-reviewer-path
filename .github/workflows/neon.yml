@@ -31,10 +31,14 @@ jobs:
           api_key: ${{ secrets.NEON_API_KEY }}
           branch_name: ci-${{ github.run_id }}-${{ github.run_attempt }}
           expires_at: ${{ steps.expiry.outputs.at }}
+      - run: .github/scripts/neon-url.sh LEDGER_TEST_DATABASE_URL
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          BRANCH_ID: ${{ steps.branch.outputs.branch_id }}
       - run: uv run --no-sync pytest tests/test_ledger_boundary.py tests/test_ledger_failures.py tests/test_bench_backends.py
         env:
           LEDGER_TESTS_REQUIRED: "1"
-          LEDGER_TEST_DATABASE_URL: ${{ steps.branch.outputs.db_url }}
       - if: always() && steps.branch.outputs.branch_id != ''
         uses: neondatabase/delete-branch-action@4468d825d5a88ef4012f1705a82f02ec3072f776 # v3.2.1
         with:

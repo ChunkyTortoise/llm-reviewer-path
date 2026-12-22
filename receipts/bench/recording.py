@@ -1,8 +1,8 @@
-"""Benchmark recordings: JSON Lines, one header, then one line per trial.
+"""Benchmark recordings: JSON Lines, one header, then trials and API usage.
 
-A trial is written only when it is finished. If a run stops (budget, crash, Ctrl-C) the
-tokens the unfinished trial used are kept as a `partial` line, so a resumed run counts
-them against the cap, and the trial itself runs again.
+A trial is written only when it is finished, so an interrupted one runs again. Token usage
+is written after every API call, as its own `billed` line, so a resumed run counts what the
+interrupted trial already cost.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from receipts.bench.backends import MemoryBackend
-from receipts.bench.models import RecordedModel, cost_usd
+from receipts.bench.models import ASTRA, RecordedModel, cost_usd
 from receipts.bench.runner import ARMS, run_trial
 from receipts.bench.scenarios import CONTACTS, SCENARIOS, fingerprint
 
@@ -29,12 +29,11 @@ class RecordingError(ValueError):
 class Recording:
     header: dict[str, Any]
     trials: list[dict[str, Any]] = field(default_factory=list)
-    partial_usage: list[dict[str, int]] = field(default_factory=list)
+    billed: list[dict[str, int]] = field(default_factory=list)
 
     @property
     def spent_usd(self) -> float:
-        finished = [turn["usage"] for trial in self.trials for turn in trial["turns"]]
-        return sum(cost_usd(usage) for usage in finished + self.partial_usage)
+        return sum(cost_usd(usage) for usage in self.billed)
 
     def keys(self) -> set[Key]:
         return {(t["rep"], t["scenario"], t["arm"]) for t in self.trials}
@@ -70,22 +69,41 @@ def load(path: Path) -> Recording:
         rows = [json.loads(line) for line in lines]
     except ValueError as exc:
         raise RecordingError(f"{path}: not valid JSON Lines ({exc})") from exc
-    if not rows or rows[0].get("format_version") != FORMAT_VERSION:
+    header = rows[0] if rows and isinstance(rows[0], dict) else {}
+    if header.get("format_version") != FORMAT_VERSION:
         raise RecordingError(f"{path}: missing or unsupported header")
     if rows[0]["fingerprint"] != fingerprint():
         raise RecordingError(f"{path}: made with different scenarios, tools or instructions")
     recording = Recording(rows[0])
     for row in rows[1:]:
-        if "partial_usage" in row:
-            recording.partial_usage.append(row["partial_usage"])
+        if "billed" in row:
+            recording.billed.append(row["billed"])
         else:
             recording.trials.append(row)
     return recording
 
 
+def repair_tail(path: Path) -> None:
+    """Fix a last line cut short by a crash. Anything that is not a recording is left alone."""
+    raw = path.read_bytes()
+    head, newline, tail = raw.rpartition(b"\n")
+    if not tail or not head.startswith(b"{") or b'"format_version"' not in head.split(b"\n")[0]:
+        return
+    try:
+        json.loads(tail)
+    except ValueError:
+        path.write_bytes(head + newline)
+    else:
+        path.write_bytes(raw + b"\n")
+
+
 def append(path: Path, row: dict[str, Any]) -> None:
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def _from_astra(turn: dict[str, Any]) -> bool:
+    return str(turn["model"]).startswith(ASTRA) and int(turn["usage"].get("output_tokens", 0)) > 0
 
 
 def verify(recording: Recording) -> list[str]:
@@ -114,6 +132,8 @@ def verify(recording: Recording) -> list[str]:
         except (KeyError, TypeError, ValueError) as exc:
             problems.append(f"{key}: replay failed: {exc}")
             continue
+        if recording.header["model"] == ASTRA and not all(map(_from_astra, trial["turns"])):
+            problems.append(f"{key}: a turn has no {ASTRA} model name or token usage")
         for part in ("turns", "calls", "stop", "final", "outcome"):
             if replayed[part] != trial.get(part):
                 problems.append(f"{key}: recorded {part} does not match the replay")

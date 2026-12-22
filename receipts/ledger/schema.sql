@@ -9,7 +9,8 @@
 -- approver's login can cause to exist, so the model has nothing to leak or forge.
 --
 -- A refusal is a returned status, never RAISE: an exception would roll back its own
--- audit row.
+-- audit row. (A caller that opens its own transaction and rolls it back still removes
+-- the audit rows of that transaction, along with any write it made.)
 
 DO $$
 BEGIN
@@ -80,6 +81,20 @@ CREATE OR REPLACE TRIGGER proposals_append_only
 CREATE OR REPLACE TRIGGER approvals_append_only
     BEFORE UPDATE OR DELETE OR TRUNCATE ON reviewer.approvals
     FOR EACH STATEMENT EXECUTE FUNCTION reviewer.refuse_rewrite();
+
+-- Every edit moves the version, including one made outside execute(), so an approval
+-- cannot outlive the values its approver saw.
+CREATE OR REPLACE FUNCTION reviewer.bump_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.version := OLD.version + 1;
+    RETURN NEW;
+END
+$$;
+
+CREATE OR REPLACE TRIGGER contacts_version
+    BEFORE UPDATE ON reviewer.contacts
+    FOR EACH ROW EXECUTE FUNCTION reviewer.bump_version();
 
 CREATE OR REPLACE FUNCTION reviewer.record(
     p_kind text, p_proposal uuid, p_target text, p_patch jsonb
@@ -184,7 +199,8 @@ BEGIN
     ELSE
         INSERT INTO reviewer.approvals (proposal_id, digest, approved_by, expires_at)
         VALUES (p_proposal, p_digest, session_user,
-                clock_timestamp() + least(p_ttl, interval '1 day'));
+                clock_timestamp()
+                    + least(coalesce(p_ttl, interval '15 minutes'), interval '1 day'));
     END IF;
     PERFORM reviewer.record(v_kind, p_proposal, v_proposal.contact, v_proposal.patch);
     RETURN jsonb_build_object('status', v_kind);
@@ -199,6 +215,11 @@ DECLARE
     v_version bigint;
     v_kind text := 'execute_once';
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        -- An older snapshot could hide a newer approval or an earlier execution.
+        PERFORM reviewer.record('denied_isolation_level', p_proposal, NULL, NULL);
+        RETURN jsonb_build_object('status', 'denied_isolation_level');
+    END IF;
     -- The row lock makes competing workers queue here; each then sees the winner's row.
     SELECT * INTO v_proposal FROM reviewer.proposals WHERE id = p_proposal FOR UPDATE;
     IF NOT FOUND THEN
@@ -226,7 +247,7 @@ BEGIN
             INSERT INTO reviewer.executions (proposal_id, executed_by)
             VALUES (p_proposal, session_user);
             UPDATE reviewer.contacts
-            SET fields = fields || v_proposal.patch, version = version + 1
+            SET fields = fields || v_proposal.patch
             WHERE name = v_proposal.contact;
         END IF;
     END IF;
