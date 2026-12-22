@@ -69,7 +69,9 @@ def test_load_corpus_rejects_duplicate_ids_and_empty_gap_reasons(
 
 
 def test_readme_table_matches_report() -> None:
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    readme = (Path(__file__).resolve().parents[1] / "docs" / "offline-controls.md").read_text(
+        encoding="utf-8"
+    )
     cases = load_corpus()
     assert render_report(cases) in readme
     # The Results table quotes the corpus totals in its own words, so pin them too.

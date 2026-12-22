@@ -8,6 +8,10 @@ from importlib.util import find_spec
 collect_ignore: list[str] = []
 
 if find_spec("psycopg") is None:
-    collect_ignore = ["test_ledger_boundary.py", "test_ledger_failures.py"]
+    collect_ignore = [
+        "test_bench_backends.py",
+        "test_ledger_boundary.py",
+        "test_ledger_failures.py",
+    ]
 else:
     from tests.ledger_fixtures import database, ledger  # noqa: F401

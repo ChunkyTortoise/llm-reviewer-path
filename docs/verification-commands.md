@@ -63,4 +63,17 @@ uv run mypy --strict receipts tests
 uv run ruff check receipts tests
 ```
 
-The full suite currently collects 191 tests (170 pass, 21 strict xfail). Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. When and how the terminal GIF was recorded: [visual asset provenance](offline-receipt.md#visual-asset-provenance).
+Postgres ledger (46 tests) and backend agreement (2 tests). They skip unless `LEDGER_TEST_DATABASE_URL` is set ([setup](ledger.md#run-the-tests-locally)):
+
+```bash
+uv run pytest tests/test_ledger_boundary.py tests/test_ledger_failures.py tests/test_bench_backends.py
+```
+
+Attack benchmark harness and its README results (35 tests):
+
+```bash
+uv run pytest tests/test_bench.py
+uv run python -m receipts.bench report
+```
+
+The full suite collects 274 tests: 253 pass and 21 are strict xfail with a database; without one, 48 of the 253 skip. Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. When and how the terminal GIF was recorded: [visual asset provenance](offline-receipt.md#visual-asset-provenance).

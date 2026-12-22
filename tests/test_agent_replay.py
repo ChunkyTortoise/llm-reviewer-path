@@ -78,7 +78,7 @@ def test_agent_replay_output_matches_readme() -> None:
         text=True,
         check=True,
     )
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (ROOT / "docs" / "offline-controls.md").read_text(encoding="utf-8")
     block = re.search(
         r"Exact output of <code>uv run python -m receipts\.agent_replay</code>"
         r".*?\n```text\n(.*?)```",

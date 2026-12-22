@@ -15,7 +15,7 @@ Moved out of the README. The detailed fixes below were separate commits during a
 
 An adversarial pass on 2026-11-17 (probes using only the four public methods, no private state) found three gaps in the approval loop, fixed in `0c34914`:
 
-1. **Shallow copies let an approved write change.** `dict(patch)` copied only the top level, so a nested list or dict was the same object in the caller's patch, the preview, the stored proposal and the approved snapshot, and the changed-proposal check compared that object with itself. Four patch shapes bypassed approval this way: nested list, nested dict, `str` subclass and stateful `Mapping`. A fifth shape, a non-`str` key, is rejected by the same validation, giving the 5 shapes in the README table.
+1. **Shallow copies let an approved write change.** `dict(patch)` copied only the top level, so a nested list or dict was the same object in the caller's patch, the preview, the stored proposal and the approved snapshot, and the changed-proposal check compared that object with itself. Four patch shapes bypassed approval this way: nested list, nested dict, `str` subclass and stateful `Mapping`. A fifth shape, a non-`str` key, is rejected by the same validation, giving the 5 shapes in the [offline-controls.md](offline-controls.md) table.
 2. **Rejected approvals left no audit entry.** A forged or wrong token raised `ApprovalError` without appending anything.
 3. **Non-ASCII approval text raised `TypeError`.** `secrets.compare_digest` refuses non-ASCII `str`, so `"tok_\u00e9"` raised the wrong exception.
 

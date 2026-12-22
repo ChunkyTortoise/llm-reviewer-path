@@ -1,0 +1,46 @@
+# The approval ledger
+
+[`receipts/ledger/schema.sql`](../receipts/ledger/schema.sql) puts the approval rule in Postgres, so a bug in the agent's code, or an agent that gets hold of its own connection string, cannot skip it.
+
+## Who can do what
+
+| Login belongs to | Can call | Cannot |
+|---|---|---|
+| `reviewer_agent` | `read_contact`, `propose`, `execute` | Approve, review, or touch any table |
+| `reviewer_approver` | `review`, `approve` | Propose, execute, or touch any table |
+| Schema owner | Everything | Edit history without first disabling a trigger |
+
+The functions are `SECURITY DEFINER` with a fixed `search_path`. They take identity from `session_user`, the role that logged in, so a caller cannot claim to be someone else.
+
+## Design decisions
+
+- **An approval is a row, not a token.** The in-process [`ActionLoop`](../receipts/hard_action/loop.py) hands out a signed token, which something must then carry. Here nothing is carried, so nothing can be leaked or forged.
+- **The approver names the content.** `review` returns a digest of the proposal, contact, patch and starting version, and `approve` must send it back. An id alone is not accepted.
+- **Refusals are returned, not raised.** An exception would roll back the audit row that records it.
+- **A changed contact makes an approval stale.** The approver saw old and new values. If the old ones moved, `execute` refuses.
+- **One write per proposal.** A row lock makes competing workers wait their turn, and the primary key on `executions` makes a second apply impossible even without it.
+- **History is append-only.** Triggers refuse updates, deletes and truncation on `proposals`, `approvals` and `audit`.
+
+## What it does not protect against
+
+- A careless approver, or an approver login used by the agent's own service.
+- The schema owner or a superuser. The audit log is append-only, not tamper-evident.
+- Values that are valid text but wrong. The patch check covers shape and field names, not meaning.
+- Reads: `read_contact` returns any contact by name.
+
+## Using Neon
+
+- Setup (`migrate`, `create_login`) need the owner's **direct** connection string.
+- The agent and approver can use the **pooled** host (`-pooler`). Each call is one statement and keeps no session state. The tests use direct connections, so this is by design rather than tested.
+- Create the two logins with SQL, as `create_login` does. Neon adds roles made in its console or API to `neon_superuser`, which would defeat the separation.
+
+[`neon.yml`](../.github/workflows/neon.yml) runs the ledger tests on a fresh Neon branch and deletes it afterwards. It is skipped until the repository has a `NEON_PROJECT_ID` variable and a `NEON_API_KEY` secret. The main CI job runs the same tests on a Postgres container on every push.
+
+## Run the tests locally
+
+```bash
+docker run -d --name ledger -e POSTGRES_PASSWORD=local-only -p 5432:5432 postgres:17
+LEDGER_TEST_DATABASE_URL=postgresql://postgres:local-only@localhost/postgres uv run pytest
+```
+
+Use a throwaway database: the tests create a `reviewer` schema and a few login roles.

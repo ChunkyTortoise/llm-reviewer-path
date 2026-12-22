@@ -9,6 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
+CONTROLS = ROOT / "docs" / "offline-controls.md"
 
 
 def _run_replay() -> str:
@@ -36,23 +37,25 @@ def test_replay_module_shows_scores_approval_flow_and_updated_contact() -> None:
 
 def test_replay_output_matches_documented_output() -> None:
     doc = (ROOT / "docs" / "offline-receipt.md").read_text()
-    readme = (ROOT / "README.md").read_text()
+    controls = CONTROLS.read_text()
     block = re.search(r"Actual output.*?```text\n(.*?)```", doc, re.S)
-    readme_block = re.search(
+    controls_block = re.search(
         r"Exact output of <code>uv run python -m receipts</code>.*?\n```text\n(.*?)```",
-        readme,
+        controls,
         re.S,
     )
     assert block is not None
-    assert readme_block is not None
+    assert controls_block is not None
     replay_stdout = _run_replay()
     assert replay_stdout == block.group(1)
-    assert replay_stdout == readme_block.group(1)
+    assert replay_stdout == controls_block.group(1)
 
-    _validate_local_links(readme)
+    _validate_local_links(controls, CONTROLS)
 
-    mermaid_blocks = re.findall(r"```mermaid\n(.*?)```", readme, re.S)
-    assert len(mermaid_blocks) == 2
+    readme_blocks = re.findall(r"```mermaid\n(.*?)```", README.read_text(), re.S)
+    mermaid_blocks = re.findall(r"```mermaid\n(.*?)```", controls, re.S)
+    assert (len(readme_blocks), len(mermaid_blocks)) == (1, 2)
+    mermaid_blocks += readme_blocks
     for m_block in mermaid_blocks:
         m_lines = [ln.strip() for ln in m_block.strip().splitlines() if ln.strip()]
         assert m_lines[0].startswith(("sequenceDiagram", "flowchart"))
@@ -124,25 +127,25 @@ def test_readme_and_docs_references_resolve() -> None:
         assert not missing, f"{doc.name} cites tests that are not defined: {missing}"
 
 
-def test_readme_rejects_broken_links(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_link_check_rejects_broken_links(monkeypatch: pytest.MonkeyPatch) -> None:
     original = Path.read_text
-    readme = (ROOT / "README.md").read_text()
+    controls = CONTROLS.read_text()
     mutations = [
-        ('src="./docs/assets/terminal-demo.gif"', 'src="./docs/assets/missing.gif"'),
-        ('href="docs/demo.tape"', 'href="docs/missing.tape"'),
+        ('src="./assets/terminal-demo.gif"', 'src="./assets/missing.gif"'),
+        ('href="demo.tape"', 'href="missing.tape"'),
         ("](#results)", "](#missing-heading)"),
-        ("docs/offline-receipt.md#visual-asset-provenance", "docs/offline-receipt.md#missing"),
+        ("offline-receipt.md#visual-asset-provenance", "offline-receipt.md#missing"),
         ("gate.py#L6)", "gate.py#L9999)"),
-        ("](LICENSE)", "](MISSING-LICENSE)"),
+        ("](../receipts/agent_replay.py)", "](../receipts/missing.py)"),
     ]
     for before, after in mutations:
-        assert before in readme
+        assert before in controls
         with pytest.raises(AssertionError):
-            _validate_local_links(readme.replace(before, after))
+            _validate_local_links(controls.replace(before, after), CONTROLS)
 
     def read_with_missing_asset(path: Path, *args: object, **kwargs: object) -> str:
-        if path == ROOT / "README.md":
-            return readme.replace(*mutations[0])
+        if path == CONTROLS:
+            return controls.replace(*mutations[0])
         return original(path)
 
     monkeypatch.setattr(Path, "read_text", read_with_missing_asset)

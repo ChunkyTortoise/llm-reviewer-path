@@ -1,0 +1,57 @@
+# A paid GPT-6.3 Astra run against a Neon branch. Manual only. See docs/benchmark.md.
+name: benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: Trials per scenario and arm
+        default: "5"
+      max_usd:
+        description: Stop before spending more than this
+        default: "35"
+      effort:
+        description: Reasoning effort
+        type: choice
+        options: [low, medium, high]
+        default: medium
+
+permissions:
+  contents: read
+
+concurrency: benchmark
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      RECORDING: results/gpt-6.3-astra.jsonl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+      - run: uv sync --locked --group dev
+      - id: expiry
+        run: echo "at=$(date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - id: branch
+        uses: neondatabase/create-branch-action@72ed4f69a12b6be9c16aebfad893f6a21e9aba8b # v6.4.0
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+          branch_name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          expires_at: ${{ steps.expiry.outputs.at }}
+      - run: |
+          uv run --no-sync python -m receipts.bench run --model gpt-6.3-astra --backend postgres \
+            --reps "$REPS" --effort "$EFFORT" --max-usd "$MAX_USD" --out "$RECORDING"
+        env:
+          REPS: ${{ inputs.reps }}
+          EFFORT: ${{ inputs.effort }}
+          MAX_USD: ${{ inputs.max_usd }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          LEDGER_DATABASE_URL: ${{ steps.branch.outputs.db_url }}
+      - run: uv run --no-sync python -m receipts.bench report "$RECORDING" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: recording
+          path: results/
+          if-no-files-found: ignore

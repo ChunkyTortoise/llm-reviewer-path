@@ -5,8 +5,8 @@ approver process gets one that can only review and approve. The rules live in th
 database, so a bug (or a compromised agent) on this side cannot skip them.
 
 Works on any Postgres 14+; written for Neon. Calls are single statements with no session
-state, so the agent and approver can use Neon's pooled host. `provision` creates
-roles and should use the direct host.
+state, so the agent and approver can use Neon's pooled host. `OwnerLedger`
+creates the schema and roles and should use the direct host.
 """
 
 from __future__ import annotations
@@ -104,9 +104,7 @@ class OwnerLedger(_Client):
         password = secrets.token_urlsafe(24)
         exists = self._conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (name,)).fetchone()
         verb = "ALTER ROLE {} LOGIN PASSWORD {}" if exists else "CREATE ROLE {} LOGIN PASSWORD {}"
-        self._conn.execute(
-            sql.SQL(verb).format(sql.Identifier(name), sql.Literal(password))  # type: ignore[arg-type]
-        )
+        self._conn.execute(sql.SQL(verb).format(sql.Identifier(name), sql.Literal(password)))
         self._conn.execute(
             sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), sql.Identifier(name))
         )
