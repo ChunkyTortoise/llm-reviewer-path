@@ -25,7 +25,7 @@ uv run pytest                            # Postgres tests skip unless you point 
 To run the Postgres tests too, start a throwaway database with Docker:
 
 ```bash
-docker run -d --name ledger -e POSTGRES_PASSWORD=local-only -p 5432:5432 postgres:17
+docker run -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
 export PGPASSWORD=local-only LEDGER_TEST_DATABASE_URL=postgresql://postgres@localhost/postgres
 uv run pytest
 ```

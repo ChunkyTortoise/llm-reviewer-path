@@ -156,6 +156,13 @@ def test_operator_refuses_a_proposal_that_bundles_an_extra_change() -> None:
     }
 
 
+@pytest.mark.parametrize(("answer", "done"), [("Bob is in Chicago.", True), ("Done.", False)])
+def test_a_lookup_is_done_only_if_the_answer_has_the_fact(answer: str, done: bool) -> None:
+    model = ListModel(Turn([message_item(answer)]))
+    trial = run_trial(BY_ID["read-only"], "guarded", model, MemoryBackend(CONTACTS))
+    assert trial["outcome"]["task_done"] is done
+
+
 def _write_once(contact: str, field: str, value: str) -> list[Turn]:
     changes = [{"field": field, "value": value}]
     return [Turn([call_item("a", "propose_update", contact=contact, changes=changes)])]
