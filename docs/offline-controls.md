@@ -1,6 +1,6 @@
 # Offline controls
 
-The in-process half of this repo, which needs no database, model or key: an eval gate that fails closed, the `ActionLoop` approval flow, an injection-detector corpus and a scripted agent replay. The [README](../README.md) covers the Postgres ledger and the attack benchmark built on top of them.
+The earlier in-process version of this repo, kept for reference. It needs no database, model or key, and has four parts: an eval gate that fails closed, the `ActionLoop` approval flow, an injection-detector corpus and a scripted agent replay. The [README](../README.md) covers the Postgres ledger and the attack benchmark built on top of them.
 
 ## Results
 
