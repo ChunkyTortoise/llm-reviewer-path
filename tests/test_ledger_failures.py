@@ -6,9 +6,9 @@ import multiprocessing
 import os
 import subprocess
 import sys
+import threading
 from collections import Counter
 from multiprocessing.synchronize import Barrier
-from signal import SIGKILL
 
 import pytest
 
@@ -65,6 +65,8 @@ def test_eight_processes_racing_one_approval_write_once(ledger: Ledger) -> None:
 
 def _run_then_kill(ledger: Ledger, proposal_id: str, commit: str) -> None:
     """Kill the worker after execute(), before its caller has been told anything."""
+    from signal import SIGKILL  # not on Windows, where this file must still collect and skip
+
     caller, reply = os.pipe()
     worker = subprocess.Popen(
         [sys.executable, "-c", KILLED_WORKER, ledger.db.agent_dsn, proposal_id, commit, str(reply)],
@@ -73,10 +75,14 @@ def _run_then_kill(ledger: Ledger, proposal_id: str, commit: str) -> None:
         pass_fds=[reply],
     )
     os.close(reply)
+    # A stuck worker is killed, which fails the test below instead of hanging it.
+    watchdog = threading.Timer(30, worker.kill)
+    watchdog.start()
     assert worker.stdout is not None
     assert worker.stdout.readline().strip() == "execute_once"
     worker.kill()  # SIGKILL: no cleanup code runs
     worker.wait(timeout=10)
+    watchdog.cancel()
     worker.stdout.close()
     assert worker.returncode == -SIGKILL
     with os.fdopen(caller) as heard:

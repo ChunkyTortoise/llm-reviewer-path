@@ -69,11 +69,11 @@ Postgres ledger (52 tests) and backend agreement (3 tests). They skip unless `LE
 uv run pytest tests/test_ledger_boundary.py tests/test_ledger_failures.py tests/test_bench_backends.py
 ```
 
-Attack benchmark harness and its README results (59 tests):
+Attack benchmark harness and its README results (61 tests):
 
 ```bash
 uv run pytest tests/test_bench.py
 uv run python -m receipts.bench report
 ```
 
-The full suite collects 305 tests: 284 pass and 21 are strict xfail with a database; without one, 55 of the 284 skip. Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. When and how the terminal GIF was recorded: [visual asset provenance](offline-receipt.md#visual-asset-provenance).
+The full suite collects 307 tests: 286 pass and 21 are strict xfail with a database; without one, 55 of the 286 skip. Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. When and how the terminal GIF was recorded: [visual asset provenance](offline-receipt.md#visual-asset-provenance).
