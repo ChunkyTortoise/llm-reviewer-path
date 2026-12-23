@@ -1,6 +1,6 @@
 # Reproduce the local receipt
 
-This page records the exact output of `uv run python -m receipts`, the replay in `receipts/replay.py`. It uses one synthetic in-memory contact and five local classification fixtures, with no model calls and no network. The README diagram is an editorial summary of this output.
+This page records the exact output of `uv run python -m receipts`, the replay in `receipts/replay.py`. It uses one synthetic in-memory contact and five local classification fixtures, with no model calls and no network. The diagram in [offline-controls.md](offline-controls.md) is an editorial summary of this output.
 
 After the README setup, run from the repository root:
 
@@ -24,7 +24,7 @@ retry: duplicate_retry_suppressed
 read after: {'ok': True, 'name': 'Ada', 'city': 'LA'}
 ```
 
-CI installs the locked development dependencies in a fresh environment and runs Ruff, strict mypy and pytest with coverage on Python 3.10 and 3.12; the README states the current suite total.
+CI installs the locked development dependencies in a fresh environment and runs Ruff, strict mypy and pytest with coverage on Python 3.10 and 3.12; [verification-commands.md](verification-commands.md) states the current suite total.
 
 ## Limits observed by interaction
 

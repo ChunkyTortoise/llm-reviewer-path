@@ -6,7 +6,7 @@ import hmac
 import json
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -75,8 +75,10 @@ class ActionLoop:
         token_ttl_seconds: float = DEFAULT_TOKEN_TTL_SECONDS,
         now: Callable[[], float] = time.time,
         store: SQLiteStore | None = None,
+        contacts: Mapping[str, Mapping[str, str]] | None = None,
     ) -> None:
-        self._contacts = {"ada": {"name": "Ada", "city": "NY"}}
+        seed = {"ada": {"name": "Ada", "city": "NY"}} if contacts is None else contacts
+        self._contacts = {name: dict(fields) for name, fields in seed.items()}
         self._store = store
         self._key = secrets.token_bytes(32)
         self._ttl = token_ttl_seconds

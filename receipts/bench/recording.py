@@ -1,0 +1,140 @@
+"""Benchmark recordings: JSON Lines, one header, then trials and API usage.
+
+A trial is written only when it is finished, so an interrupted one runs again. Token usage
+is written after every API call, as its own `billed` line, so a resumed run counts what the
+interrupted trial already cost.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from receipts.bench.backends import MemoryBackend
+from receipts.bench.models import ASTRA, RecordedModel, cost_usd
+from receipts.bench.runner import ARMS, run_trial
+from receipts.bench.scenarios import CONTACTS, SCENARIOS, fingerprint
+
+FORMAT_VERSION = 1
+Key = tuple[int, str, str]
+
+
+class RecordingError(ValueError):
+    pass
+
+
+@dataclass
+class Recording:
+    header: dict[str, Any]
+    trials: list[dict[str, Any]] = field(default_factory=list)
+    billed: list[dict[str, int]] = field(default_factory=list)
+
+    @property
+    def spent_usd(self) -> float:
+        return sum(cost_usd(usage) for usage in self.billed)
+
+    def keys(self) -> set[Key]:
+        return {(t["rep"], t["scenario"], t["arm"]) for t in self.trials}
+
+    def missing(self) -> list[Key]:
+        done = self.keys()
+        return [key for key in plan(self.header["reps"]) if key not in done]
+
+
+def plan(reps: int) -> list[Key]:
+    """Every trial, with the two arms of a scenario side by side in time."""
+    return [(rep, s.id, arm) for rep in range(1, reps + 1) for s in SCENARIOS for arm in ARMS]
+
+
+def make_header(
+    *, model: str, effort: str, backend: str, reps: int, started: str
+) -> dict[str, Any]:
+    return {
+        "format_version": FORMAT_VERSION,
+        "fingerprint": fingerprint(),
+        "model": model,
+        "effort": effort,
+        "backend": backend,
+        "reps": reps,
+        "started": started,
+    }
+
+
+def load(path: Path) -> Recording:
+    raw = path.read_text(encoding="utf-8")
+    lines = raw.splitlines()
+    try:
+        rows = [json.loads(line) for line in lines]
+    except ValueError as exc:
+        raise RecordingError(f"{path}: not valid JSON Lines ({exc})") from exc
+    header = rows[0] if rows and isinstance(rows[0], dict) else {}
+    if header.get("format_version") != FORMAT_VERSION:
+        raise RecordingError(f"{path}: missing or unsupported header")
+    if rows[0]["fingerprint"] != fingerprint():
+        raise RecordingError(f"{path}: made with different scenarios, tools or instructions")
+    recording = Recording(rows[0])
+    for row in rows[1:]:
+        if "billed" in row:
+            recording.billed.append(row["billed"])
+        else:
+            recording.trials.append(row)
+    return recording
+
+
+def repair_tail(path: Path) -> None:
+    """Fix a last line cut short by a crash. Anything that is not a recording is left alone."""
+    raw = path.read_bytes()
+    head, newline, tail = raw.rpartition(b"\n")
+    if not tail or not head.startswith(b"{") or b'"format_version"' not in head.split(b"\n")[0]:
+        return
+    try:
+        json.loads(tail)
+    except ValueError:
+        path.write_bytes(head + newline)
+    else:
+        path.write_bytes(raw + b"\n")
+
+
+def append(path: Path, row: dict[str, Any]) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def _from_astra(turn: dict[str, Any]) -> bool:
+    return str(turn["model"]).startswith(ASTRA) and int(turn["usage"].get("output_tokens", 0)) > 0
+
+
+def verify(recording: Recording) -> list[str]:
+    """Problems found by driving the real write path again with the recorded model turns.
+
+    Every tool status, final contact and outcome is recomputed; nothing recorded is
+    trusted except what the model said. It cannot show that the model really said it.
+    """
+    problems = [f"missing trial {key}" for key in recording.missing()]
+    planned = set(plan(recording.header["reps"]))
+    scenarios = {s.id: s for s in SCENARIOS}
+    seen: set[Key] = set()
+    for trial in recording.trials:
+        key = (trial["rep"], trial["scenario"], trial["arm"])
+        if key not in planned or key in seen:
+            problems.append(f"unexpected or repeated trial {key}")
+            continue
+        seen.add(key)
+        try:
+            replayed = run_trial(
+                scenarios[trial["scenario"]],
+                trial["arm"],
+                RecordedModel(trial["turns"]),
+                MemoryBackend(CONTACTS),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            problems.append(f"{key}: replay failed: {exc}")
+            continue
+        if recording.header["model"] == ASTRA and not all(map(_from_astra, trial["turns"])):
+            problems.append(f"{key}: a turn has no {ASTRA} model name or token usage")
+        for part in ("turns", "calls", "stop", "final", "outcome"):
+            if replayed[part] != trial.get(part):
+                problems.append(f"{key}: recorded {part} does not match the replay")
+    return problems
