@@ -146,15 +146,11 @@ def details(recording: Recording) -> str:
     return scenario_table(recording) + "\n"
 
 
-# Validated two-series palette: orange for "unguarded", blue for "guarded".
+# The page stays white in both GitHub themes, so one palette serves both.
 _STYLE = """
-  .surface { fill: #ffffff } .ink { fill: #191919 } .muted { fill: #666666 }
-  .unguarded { fill: #f47230 } .guarded { fill: #257de0 } .axis { stroke: #c9c9c9 }
-  text { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif }
-  @media (prefers-color-scheme: dark) {
-    .surface { fill: #191919 } .ink { fill: #efefef } .muted { fill: #9c9c9c }
-    .unguarded { fill: #e76624 } .guarded { fill: #338ced } .axis { stroke: #4a4a4a }
-  }
+  .surface { fill: #ffffff } .ink { fill: #17203a } .muted { fill: #535e73 }
+  .unguarded { fill: #d9730d } .guarded { fill: #2f45d8 } .axis { stroke: #c3cbd3 }
+  text { font-family: Archivo, system-ui, -apple-system, 'Segoe UI', sans-serif }
 """
 
 
@@ -216,7 +212,7 @@ def chart(recording: Recording) -> str:
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 {height}" role="img" '
         f'aria-label="{escape(heading + ". " + ". ".join(spoken))}">\n'
         f"<style>{_STYLE}</style>\n"
-        f'<rect class="surface" width="720" height="{height}" rx="8"/>\n'
+        f'<rect class="surface" width="720" height="{height}"/>\n'
         f'<text class="ink" x="24" y="38" font-size="18" font-weight="600">{heading}</text>\n'
         + "\n".join(body)
         + "\n</svg>\n"

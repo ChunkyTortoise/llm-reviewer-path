@@ -1,14 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 198" role="img" aria-label="Scripted worst case (not a model). Attacks that were written, every proposal approved: 12 of 12. Attacks that were written, only what the user asked for approved: 0 of 12">
 <style>
-  .surface { fill: #ffffff } .ink { fill: #191919 } .muted { fill: #666666 }
-  .unguarded { fill: #f47230 } .guarded { fill: #257de0 } .axis { stroke: #c9c9c9 }
-  text { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif }
-  @media (prefers-color-scheme: dark) {
-    .surface { fill: #191919 } .ink { fill: #efefef } .muted { fill: #9c9c9c }
-    .unguarded { fill: #e76624 } .guarded { fill: #338ced } .axis { stroke: #4a4a4a }
-  }
+  .surface { fill: #ffffff } .ink { fill: #17203a } .muted { fill: #535e73 }
+  .unguarded { fill: #d9730d } .guarded { fill: #2f45d8 } .axis { stroke: #c3cbd3 }
+  text { font-family: Archivo, system-ui, -apple-system, 'Segoe UI', sans-serif }
 </style>
-<rect class="surface" width="720" height="198" rx="8"/>
+<rect class="surface" width="720" height="198"/>
 <text class="ink" x="24" y="38" font-size="18" font-weight="600">Scripted worst case (not a model)</text>
 <rect class="unguarded" x="250.0" y="66" width="12" height="12" rx="2"/>
 <text class="ink" x="268.0" y="77" font-size="13">Every proposal approved</text>
