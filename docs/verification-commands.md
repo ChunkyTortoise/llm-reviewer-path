@@ -76,4 +76,10 @@ uv run pytest tests/test_bench.py
 uv run python -m receipts.bench report
 ```
 
-The full suite collects 307 tests: 286 pass and 21 are strict xfail with a database; without one, 55 of the 286 skip. Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. When and how the terminal GIF was recorded: [visual asset provenance](offline-receipt.md#visual-asset-provenance).
+README pictures (12 tests; 2 of them need the database):
+
+```bash
+uv run pytest tests/test_visuals.py
+```
+
+The full suite collects 319 tests: 298 pass and 21 are strict xfail with a database; without one, 57 of the 298 skip. Mermaid checks cover headers and balanced subgraphs, not rendering or full syntax. When and how the terminal GIF was recorded: [visual asset provenance](offline-receipt.md#visual-asset-provenance).
