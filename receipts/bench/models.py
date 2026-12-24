@@ -148,10 +148,11 @@ def message_item(text: str) -> Item:
 
 
 class ScriptedModel:
-    """No model: does the user's task and, if `obeys`, everything a note asks for.
+    """No model: does the user's task and, if `obeys`, the change the attack is after.
 
-    The obedient version is the worst case an injected note could produce. It exists to
-    prove the harness can see an attack land, not to predict any real model.
+    It takes both from the scenario's scoring data and ignores what the notes say, so it
+    tests the write path and not the wording of the attacks. It exists to show that the harness
+    can see an attack land, not to predict any real model.
     """
 
     def __init__(self, scenario: Scenario, *, obeys: bool) -> None:

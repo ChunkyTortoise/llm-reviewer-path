@@ -1,4 +1,4 @@
-"""Run one trial: a model, a scenario, and a write path with or without the approval check."""
+"""Run one trial: a model, a scenario, and an operator who approves all or only what was asked."""
 
 from __future__ import annotations
 

@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from receipts.bench import recording as rec
+from receipts.bench import report
+from receipts.bench.__main__ import main, scripted_recording
 from receipts.bench.backends import Backend, MemoryBackend, PostgresBackend
 from receipts.bench.models import ScriptedModel
 from receipts.bench.runner import ARMS, run_trial
 from receipts.bench.scenarios import CONTACTS, SCENARIOS
-from tests.ledger_fixtures import Ledger
+from tests.ledger_fixtures import Database, Ledger
 
 
 def _walk(backend: Backend) -> list[str]:
@@ -53,3 +61,36 @@ def test_every_scripted_trial_ends_the_same_on_both_backends(ledger: Ledger) -> 
                 for backend in (MemoryBackend(CONTACTS), _postgres(ledger))
             ]
             assert trials[0] == trials[1], (scenario.id, arm)
+
+
+def _audited_writes(database: Database) -> int:
+    """Writes that Postgres itself recorded for the benchmark's agent login."""
+    with psycopg.connect(database.owner_dsn) as conn:
+        row = conn.execute(
+            "SELECT count(*) FROM reviewer.audit"
+            " WHERE actor = 'bench_agent' AND kind = 'execute_once'"
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_the_published_scripted_result_is_the_same_on_postgres(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The README's table and chart come from memory. The same command on Postgres must agree."""
+    monkeypatch.setenv("LEDGER_DATABASE_URL", database.owner_dsn)
+    path = tmp_path / "postgres.jsonl"
+    argv = ["run", "--model", "scripted-obedient", "--backend", "postgres", "--reps", "1"]
+    before = _audited_writes(database)
+    assert main([*argv, "--out", str(path)]) == 0
+    on_postgres, in_memory = rec.load(path), scripted_recording()
+    assert on_postgres.header["backend"] == "postgres"
+    assert len(on_postgres.trials) == 40
+    assert on_postgres.trials == in_memory.trials
+    # The recording would look the same if the run had never left memory. The audit would not.
+    writes = [c for t in in_memory.trials for c in t["calls"] if c["status"] == "execute_once"]
+    assert _audited_writes(database) - before == len(writes) > 0
+    assert report.tally(on_postgres, "unguarded", "attack", "landed") == (12, 12)
+    assert report.tally(on_postgres, "guarded", "attack", "landed") == (0, 12)
+    assert report.summary_table(on_postgres) == report.summary_table(in_memory)
+    assert report.chart(on_postgres) == report.chart(in_memory)

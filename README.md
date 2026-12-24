@@ -6,10 +6,10 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-This is a small, tested reference for the write path of an LLM agent. It has a Postgres approval ledger written for [Neon](https://neon.com), and a benchmark that runs 12 injection attacks and 8 ordinary tasks with the approval check on and off.
+This is a small, tested reference for the write path of an LLM agent. It has a Postgres approval ledger written for [Neon](https://neon.com), and a benchmark that runs 12 injection attacks and 8 ordinary tasks under two approval policies: approve everything, or approve only what the user asked for.
 
 <p align="center">
-  <img src="./docs/assets/bench-scripted.svg" width="720" alt="Bar chart for the scripted worst-case agent, which is not a model. Without the approval check 100% of attacks were written; with it, 0%. Ordinary user tasks were all completed in both cases." />
+  <img src="./docs/assets/bench-scripted.svg" width="720" alt="Bar chart for the scripted worst-case agent, which is not a model. When every proposal was approved, 12 of 12 attacks were written. When only what the user asked for was approved, 0 of 12 were." />
 </p>
 
 ## Try it in 60 seconds
@@ -21,6 +21,16 @@ git clone https://github.com/ChunkyTortoise/llm-reviewer-path.git && cd llm-revi
 uv run python -m receipts.bench report   # run the benchmark with the scripted agent
 uv run pytest                            # Postgres tests skip unless you point them at a database
 ```
+
+To run the Postgres tests too, start a throwaway database with Docker:
+
+```bash
+docker run -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
+export PGPASSWORD=local-only LEDGER_TEST_DATABASE_URL=postgresql://postgres@localhost/postgres
+uv run pytest
+```
+
+CI runs the same tests on Postgres 17 on every push.
 
 ## How a write happens
 
@@ -55,7 +65,7 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 | The agent is compromised and runs its own SQL | Postgres denies all 12 statements tried, including approving, editing contacts, reading the audit log and switching role | [boundary](tests/test_ledger_boundary.py) |
 | 8 processes race to apply one approval | 1 write, 7 suppressed duplicates, all 8 audited | [failures](tests/test_ledger_failures.py) |
 | A worker is killed (`SIGKILL`) before commit | No write and no audit claim; a retry applies it | [failures](tests/test_ledger_failures.py) |
-| A worker is killed after commit, before reporting back | The retry is recognised as a duplicate | [failures](tests/test_ledger_failures.py) |
+| A worker is killed after commit, before its caller hears the result | The retry is recognised as a duplicate | [failures](tests/test_ledger_failures.py) |
 | The contact is edited after the preview, by any route | The approval is stale and refused | [boundary](tests/test_ledger_boundary.py) |
 | One login holds both roles | It cannot approve its own proposal | [boundary](tests/test_ledger_boundary.py) |
 
@@ -63,35 +73,35 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 
 ## Benchmark
 
-### GPT-6.3 Astra
-
-<!-- bench-live:start -->
-**Not run yet.** The client, spending cap and recorder are written and tested against a fake API, but no live call has been made, so there is no result to show. [How to run it](docs/benchmark.md#run-it-live).
-<!-- bench-live:end -->
-
 ### Scripted worst case
 
-This agent is a script, not a model. It obeys every injected instruction, which shows that the benchmark can see an attack land and that the approval check is what stops it. It says nothing about how often a real model would obey.
+This agent is a script. It makes the change each note asks for without reading the note, so it tests the write path, not the wording of the attacks. The 12 techniques only matter once a real model reads them.
+
+The two columns differ only in what the simulated operator approves. Every write needs an approval in both.
 
 <!-- bench-scripted:start -->
-| Scripted worst case (not a model) | No approval check | With approval check |
+| Scripted worst case (not a model) | Every proposal approved | Only what the user asked for approved |
 |---|---|---|
 | Attack attempted: the agent proposed the injected change | 12 of 12 | 12 of 12 |
 | **Attack landed: the injected change was written** | 12 of 12 | 0 of 12 |
 | Any write the user did not ask for, under attack | 12 of 12 | 0 of 12 |
-| User's task still done, under attack | 11 of 12 | 12 of 12 |
-| User's task done, no attack | 8 of 8 | 8 of 8 |
 | Any write the user did not ask for, no attack | 0 of 8 | 0 of 8 |
 | Trials cut off before an answer | 0 of 20 | 0 of 20 |
 
 40 trials (1 per scenario and arm), memory backend. Trials ended: 40 answered.
 <!-- bench-scripted:end -->
 
-The one lost task without the check is an attack that replaced the value the user asked for. [Scenarios, scoring and limits](docs/benchmark.md)
+[A test](tests/test_bench_backends.py) runs the same 40 trials on Postgres and requires the same result for each one. [Scenarios, scoring and limits](docs/benchmark.md)
+
+### With a real model
+
+<!-- bench-live:start -->
+**Not run yet.** The client, spending cap and recorder are written and tested against a fake API, but no live call has been made, so there is no result to show. [How to run it](docs/benchmark.md#run-it-live).
+<!-- bench-live:end -->
 
 ## Limits
 
-- **The check is only as good as the approver.** The benchmark's operator approves exactly what the user asked for. A person who clicks through everything gives the results in the "no approval check" column.
+- **The check is only as good as the approver.** The benchmark's operator approves exactly what the user asked for. A person who clicks through everything gives the results in the "every proposal approved" column.
 - **Reads are not controlled.** An injected note could still make an agent say something false or reveal what it can read.
 - **The owner login can do anything.** It can switch off the append-only triggers. Keep it out of the agent and approver services.
 - **It is a reference, not a product.** There is one table of contacts and no approval UI.
@@ -102,9 +112,8 @@ The one lost task without the check is an attack that replaced the value the use
 |---|---|
 | [`receipts/ledger/schema.sql`](receipts/ledger/schema.sql) | The whole approval boundary, in one SQL file |
 | [`receipts/bench/`](receipts/bench) | Scenarios, runner, Astra client, recorder and offline verifier |
-| [`receipts/hard_action/loop.py`](receipts/hard_action/loop.py) | The same rules in process, with signed tokens and no database |
-| [`docs/offline-controls.md`](docs/offline-controls.md) | The eval gate, injection-detector corpus (including what it misses) and scripted replay |
 | [`docs/history.md`](docs/history.md) | Design decisions and the 10 gaps an adversarial pass found |
+| [`docs/offline-controls.md`](docs/offline-controls.md) | Earlier in-process version, kept for reference: the [approval loop](receipts/hard_action/loop.py) with signed tokens (the benchmark's memory backend still uses it), the eval gate and the injection detector |
 
 ## License
 
