@@ -42,7 +42,7 @@ The functions are `SECURITY DEFINER` with a fixed `search_path`. They take ident
 ## Run the tests locally
 
 ```bash
-docker run -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
+docker run --rm -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
 LEDGER_TEST_DATABASE_URL=postgresql://postgres:local-only@localhost/postgres uv run pytest
 ```
 

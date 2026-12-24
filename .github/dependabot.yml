@@ -4,7 +4,13 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # A package newer than this can break `uv run` for anyone who sets exclude-newer.
+    cooldown:
+      default-days: 7
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
+    # A package newer than this can break `uv run` for anyone who sets exclude-newer.
+    cooldown:
+      default-days: 7
