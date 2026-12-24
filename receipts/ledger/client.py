@@ -103,14 +103,14 @@ class ApproverLedger(_Client):
         )
 
     def pending(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Proposals that could still be written, oldest first (at most 200)."""
+        """Proposals that could still be written: approved ones, then oldest first (at most 200)."""
         row = self._conn.execute("SELECT reviewer.pending(%s)", (limit,)).fetchone()
         assert row is not None
         result: list[dict[str, Any]] = row[0]
         return result
 
 
-# Rights a login could hold besides its reviewer group: attributes, other memberships, and
+# Rights a login could hold besides its reviewer group: attributes, memberships, members, and
 # anything it owns or was granted directly, in any database on the server.
 _OTHER_RIGHTS = """
     SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
@@ -122,12 +122,22 @@ _OTHER_RIGHTS = """
             SELECT FROM pg_shdepend d
             WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = r.oid
         )
+        -- Members inherit what this role gets. The role that created it may be one.
+        OR EXISTS (
+            SELECT FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.member
+            WHERE m.roleid = r.oid AND g.rolname <> current_user
+        )
     FROM pg_roles r WHERE r.rolname = %s
 """
 
 
 class OwnerLedger(_Client):
     """Schema owner: provisioning and inspection. Never given to an agent or approver."""
+
+    def __init__(self, dsn: str) -> None:
+        super().__init__(dsn)
+        # Never run something another login planted in `public` with the owner's rights.
+        self._conn.execute("SET search_path = pg_catalog, pg_temp")
 
     def migrate(self) -> None:
         self._conn.execute(SCHEMA_PATH.read_bytes())
@@ -145,13 +155,15 @@ class OwnerLedger(_Client):
         if exists is not None and exists[0]:
             raise ValueError(f"role {name!r} already has other rights; use a new login name")
         verb = "ALTER ROLE {} LOGIN PASSWORD {}" if exists else "CREATE ROLE {} LOGIN PASSWORD {}"
-        self._conn.execute(sql.SQL(verb).format(sql.Identifier(name), sql.Literal(password)))
-        self._conn.execute(
-            sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), sql.Identifier(name))
-        )
-        self._conn.execute(
-            sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), sql.Identifier(name))
-        )
+        role = sql.Identifier(name)
+        with self._conn.transaction():
+            self._conn.execute(sql.SQL(verb).format(role, sql.Literal(password)))
+            self._conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), role))
+            self._conn.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), role))
+            # REVOKE only warns when some other role granted the membership.
+            both = self._conn.execute("SELECT pg_has_role(%s, %s, 'MEMBER')", (name, other))
+            if both.fetchone() != (False,):
+                raise ValueError(f"role {name!r} is still in {other}; use a new login name")
         return make_conninfo(self._conn.info.dsn, user=name, password=password)
 
     def seed(self, contacts: Mapping[str, Fields]) -> None:

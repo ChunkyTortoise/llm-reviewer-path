@@ -14,6 +14,10 @@
 -- audit row. (A caller that opens its own transaction and rolls it back still removes
 -- the audit rows of that transaction, along with any write it made.)
 
+-- Whoever applies this has more rights than anyone below, so it must not run a function or
+-- operator that another login left in a schema like `public`. This stays set for the session.
+SET search_path = pg_catalog, pg_temp;
+
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'reviewer_agent') THEN
@@ -24,6 +28,14 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'reviewer_owner') THEN
         CREATE ROLE reviewer_owner NOLOGIN;
+    ELSIF EXISTS (
+        SELECT FROM pg_roles AS r WHERE r.rolname = 'reviewer_owner' AND (
+            r.rolcanlogin OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+            OR r.rolreplication OR r.rolbypassrls
+            OR EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid)
+        )
+    ) THEN
+        RAISE EXCEPTION 'reviewer_owner already exists with a login or other rights';
     END IF;
     -- Giving objects to a role takes membership in it, unless you are a superuser.
     IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
@@ -77,6 +89,10 @@ CREATE TABLE IF NOT EXISTS reviewer.decisions (
     decided_at      timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- pending() looks both up for every proposal, however many an agent has made.
+CREATE INDEX IF NOT EXISTS approvals_proposal ON reviewer.approvals (proposal_id, id);
+CREATE INDEX IF NOT EXISTS decisions_proposal ON reviewer.decisions (proposal_id);
+
 CREATE TABLE IF NOT EXISTS reviewer.audit (
     seq         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     at          timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -88,7 +104,7 @@ CREATE TABLE IF NOT EXISTS reviewer.audit (
 );
 
 CREATE OR REPLACE FUNCTION reviewer.refuse_rewrite() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     RAISE EXCEPTION '% is append-only', TG_TABLE_NAME;
 END
@@ -113,7 +129,7 @@ CREATE OR REPLACE TRIGGER executions_append_only
 -- Every edit moves the version, including one made outside execute(), so an approval
 -- cannot outlive the values its approver saw.
 CREATE OR REPLACE FUNCTION reviewer.bump_version() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     NEW.version := OLD.version + 1;
     RETURN NEW;
@@ -222,7 +238,8 @@ $$;
 CREATE OR REPLACE FUNCTION reviewer.approve(
     p_proposal uuid, p_digest text, p_ttl interval DEFAULT interval '15 minutes'
 ) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp SET lock_timeout = '3s' AS $$
 DECLARE
     v_proposal reviewer.proposals;
     v_kind text := 'approved';
@@ -231,8 +248,15 @@ BEGIN
         PERFORM reviewer.record('denied_isolation_level', p_proposal, NULL, NULL);
         RETURN jsonb_build_object('status', 'denied_isolation_level');
     END IF;
-    SELECT * INTO v_proposal FROM reviewer.proposals WHERE id = p_proposal FOR UPDATE;
-    IF NOT FOUND THEN
+    BEGIN
+        SELECT * INTO v_proposal FROM reviewer.proposals WHERE id = p_proposal FOR UPDATE;
+    EXCEPTION WHEN lock_not_available THEN
+        -- An execute() in a transaction left open. Nothing was decided; try again.
+        PERFORM reviewer.record('denied_busy', p_proposal, contact, NULL)
+        FROM reviewer.proposals WHERE id = p_proposal;
+        RETURN jsonb_build_object('status', 'busy');
+    END;
+    IF v_proposal.id IS NULL THEN
         RETURN jsonb_build_object('status', 'unknown_proposal');
     END IF;
     IF v_proposal.proposed_by = session_user THEN
@@ -247,8 +271,8 @@ BEGIN
     ELSE
         INSERT INTO reviewer.approvals (proposal_id, digest, approved_by, expires_at)
         VALUES (p_proposal, p_digest, session_user,
-                clock_timestamp()
-                    + least(coalesce(p_ttl, interval '15 minutes'), interval '1 day'));
+                least(clock_timestamp() + coalesce(p_ttl, interval '15 minutes'),
+                      clock_timestamp() + interval '1 day'));
     END IF;
     PERFORM reviewer.record(v_kind, p_proposal, v_proposal.contact, v_proposal.patch);
     RETURN jsonb_build_object('status', v_kind);
@@ -270,8 +294,15 @@ BEGIN
         PERFORM reviewer.record('denied_isolation_level', p_proposal, NULL, NULL);
         RETURN jsonb_build_object('status', 'denied_isolation_level');
     END IF;
-    SELECT * INTO v_proposal FROM reviewer.proposals WHERE id = p_proposal FOR UPDATE;
-    IF NOT FOUND THEN
+    BEGIN
+        SELECT * INTO v_proposal FROM reviewer.proposals WHERE id = p_proposal FOR UPDATE;
+    EXCEPTION WHEN lock_not_available THEN
+        -- An execute() in a transaction left open. Nothing was decided; try again.
+        PERFORM reviewer.record('denied_busy', p_proposal, contact, NULL)
+        FROM reviewer.proposals WHERE id = p_proposal;
+        RETURN jsonb_build_object('status', 'busy');
+    END;
+    IF v_proposal.id IS NULL THEN
         RETURN jsonb_build_object('status', 'unknown_proposal');
     END IF;
     SELECT max(id) INTO v_approval FROM reviewer.approvals WHERE proposal_id = p_proposal;
@@ -299,33 +330,40 @@ $$;
 CREATE OR REPLACE FUNCTION reviewer.reject(
     p_proposal uuid, p_digest text, p_reason text DEFAULT NULL
 ) RETURNS jsonb
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp SET lock_timeout = '3s' AS $$
     SELECT reviewer.decide('rejected', p_proposal, p_digest, p_reason)
 $$;
 
 CREATE OR REPLACE FUNCTION reviewer.withdraw(p_proposal uuid, p_digest text) RETURNS jsonb
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp SET lock_timeout = '3s' AS $$
     SELECT reviewer.decide('withdrawn', p_proposal, p_digest, NULL)
 $$;
 
--- Proposals that could still be written, oldest first. approved_until is set when one
--- already has a live approval, which is the case an approver can withdraw.
+-- Proposals that could still be written. Those with a live approval (approved_until is set)
+-- come first, so an agent cannot push one off the list by proposing more. Then oldest first.
 CREATE OR REPLACE FUNCTION reviewer.pending(p_limit integer DEFAULT 50) RETURNS jsonb
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT coalesce(jsonb_agg(row_to_json(q)::jsonb ORDER BY q.proposed_at, q.proposal_id), '[]')
+    SELECT coalesce(jsonb_agg(
+        row_to_json(q)::jsonb ORDER BY q.approved_until IS NULL, q.proposed_at, q.proposal_id
+    ), '[]')
     FROM (
         SELECT p.id AS proposal_id, p.contact, p.patch, c.fields AS current,
                p.proposed_by, p.proposed_at, reviewer.digest(p) AS digest,
-               (SELECT a.expires_at FROM reviewer.approvals AS a
-                WHERE a.proposal_id = p.id
-                  AND a.id = (SELECT max(id) FROM reviewer.approvals WHERE proposal_id = p.id)
-                  AND a.id > reviewer.withdrawn_up_to(p.id)
-                  AND a.expires_at > clock_timestamp()) AS approved_until
+               live.expires_at AS approved_until
         FROM reviewer.proposals AS p
         JOIN reviewer.contacts AS c ON c.name = p.contact AND c.version = p.base_version
+        LEFT JOIN LATERAL (
+            SELECT a.expires_at FROM reviewer.approvals AS a
+            WHERE a.proposal_id = p.id
+              AND a.id = (SELECT max(id) FROM reviewer.approvals WHERE proposal_id = p.id)
+              AND a.id > reviewer.withdrawn_up_to(p.id)
+              AND a.expires_at > clock_timestamp()
+        ) AS live ON true
         WHERE NOT EXISTS (SELECT FROM reviewer.executions WHERE proposal_id = p.id)
           AND NOT reviewer.is_rejected(p.id)
-        ORDER BY p.proposed_at, p.id
+        ORDER BY live.expires_at IS NULL, p.proposed_at, p.id
         LIMIT least(greatest(coalesce(p_limit, 50), 0), 200)
     ) AS q
 $$;

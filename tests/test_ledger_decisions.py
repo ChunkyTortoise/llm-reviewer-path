@@ -17,7 +17,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from receipts.ledger import __main__ as terminal
-from receipts.ledger.client import AgentLedger, ApproverLedger, OwnerLedger
+from receipts.ledger.client import SCHEMA_PATH, AgentLedger, ApproverLedger, OwnerLedger
 from tests.ledger_fixtures import Ledger
 
 ROUNDS = 20
@@ -215,6 +215,36 @@ def test_a_decision_waits_for_a_write_in_flight(ledger: Ledger, decision: str) -
     assert heard == ["already_executed"]
 
 
+def test_a_write_waiting_behind_a_withdrawal_is_refused(ledger: Ledger) -> None:
+    pid = ledger.proposal()
+    ledger.approve(pid)
+    heard: list[str] = []
+    with psycopg.connect(ledger.db.approver_dsn) as conn:
+        conn.execute("SELECT reviewer.withdraw(%s, %s)", (pid, _digest(ledger, pid)))
+        waiting = threading.Thread(target=lambda: heard.append(ledger.agent.execute(pid)["status"]))
+        waiting.start()
+        time.sleep(0.3)
+        assert heard == []
+        conn.commit()
+        waiting.join(timeout=10)
+    assert heard == ["denied_withdrawn_approval"]
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", "withdraw"])
+def test_an_agent_holding_the_lock_cannot_hang_the_approver(ledger: Ledger, decision: str) -> None:
+    pid = ledger.proposal()
+    ledger.approve(pid)
+    digest = _digest(ledger, pid)
+    decide = getattr(ledger.approver, decision)
+    with psycopg.connect(ledger.db.agent_dsn) as conn:
+        conn.execute("SELECT reviewer.execute(%s)", (pid,))
+        started = time.monotonic()
+        assert decide(pid, digest)["status"] == "busy"
+        assert time.monotonic() - started < 6
+        conn.rollback()
+    assert "denied_busy" in ledger.kinds()
+
+
 def test_expiry_wait_on_a_locked_contact_does_not_extend_the_approval(ledger: Ledger) -> None:
     pid = ledger.proposal()
     heard: list[str] = []
@@ -242,14 +272,39 @@ def test_pending_lists_only_what_can_still_be_written(ledger: Ledger) -> None:
     ledger.approve(approved)
     _reject(ledger, rejected)
     mine = [p for p in ledger.approver.pending(200) if p["contact"] == ledger.contact]
-    assert [p["proposal_id"] for p in mine] == [waiting, approved]
-    assert mine[0]["approved_until"] is None and mine[1]["approved_until"] is not None
-    assert mine[0]["digest"] == _digest(ledger, waiting)
-    assert mine[0]["current"] == {"name": "Ada", "city": "NY"}
-    assert mine[0]["patch"] == {"city": "LA"}
+    assert [p["proposal_id"] for p in mine] == [approved, waiting]
+    assert mine[0]["approved_until"] is not None and mine[1]["approved_until"] is None
+    assert mine[1]["digest"] == _digest(ledger, waiting)
+    assert mine[1]["current"] == {"name": "Ada", "city": "NY"}
+    assert mine[1]["patch"] == {"city": "LA"}
     ledger.agent.execute(approved)
     # The write moved the contact's version, so the other proposal is stale too.
     assert not [p for p in ledger.approver.pending(200) if p["contact"] == ledger.contact]
+
+
+@pytest.mark.usefixtures("empty_queue")
+def test_a_live_approval_is_listed_first_however_long_the_queue(ledger: Ledger) -> None:
+    for i in range(5):
+        ledger.proposal(str(i))
+    pid = ledger.proposal("approved")
+    ledger.approve(pid)
+    assert [p["proposal_id"] for p in ledger.approver.pending(1)] == [pid]
+
+
+def test_an_approval_never_lasts_more_than_a_day(ledger: Ledger) -> None:
+    pid = ledger.proposal()
+    with psycopg.connect(ledger.db.approver_dsn, autocommit=True) as conn:
+        conn.execute(
+            "SELECT reviewer.approve(%s, %s, interval '120 months -3599 days')",
+            (pid, _digest(ledger, pid)),
+        )
+    with psycopg.connect(ledger.db.owner_dsn) as conn:
+        row = conn.execute(
+            "SELECT expires_at <= now() + interval '1 day' FROM reviewer.approvals "
+            "WHERE proposal_id = %s",
+            (pid,),
+        ).fetchone()
+    assert row == (True,)
 
 
 @pytest.mark.usefixtures("empty_queue")
@@ -356,6 +411,38 @@ def test_provisioning_refuses_a_role_with_other_rights(
     psycopg.connect(reused_role).close()  # the old password still works
 
 
+def test_provisioning_refuses_a_role_that_other_logins_belong_to(
+    ledger: Ledger, reused_role: str
+) -> None:
+    """Otherwise a member, such as an agent login, would inherit the approver's rights."""
+    with psycopg.connect(ledger.db.owner_dsn, autocommit=True) as conn:
+        conn.execute(f"GRANT {ROLE} TO ledger_test_agent".encode())
+        with pytest.raises(ValueError, match=ROLE):
+            ledger.owner.create_login(ROLE, "reviewer_approver")
+        conn.execute(f"REVOKE {ROLE} FROM ledger_test_agent".encode())
+
+
+def test_provisioning_refuses_when_the_other_group_cannot_be_revoked(
+    ledger: Ledger, reused_role: str
+) -> None:
+    """REVOKE only warns about a membership that some other role granted."""
+    grantor = "ledger_test_grantor"
+    with psycopg.connect(ledger.db.owner_dsn, autocommit=True) as conn:
+        if conn.info.server_version < 160000:
+            pytest.skip("before 16, REVOKE ignores who granted the membership")
+        conn.execute(f"CREATE ROLE {grantor} NOLOGIN".encode())
+        conn.execute(f"GRANT reviewer_approver TO {grantor} WITH ADMIN OPTION".encode())
+        conn.execute(f"GRANT {grantor} TO CURRENT_USER".encode())
+        try:
+            conn.execute(f"GRANT reviewer_approver TO {ROLE} GRANTED BY {grantor}".encode())
+            with pytest.raises(ValueError, match=ROLE):
+                ledger.owner.create_login(ROLE, "reviewer_agent")
+            psycopg.connect(reused_role).close()  # rolled back, so the old password works
+        finally:
+            conn.execute(f"REVOKE reviewer_approver FROM {grantor} CASCADE".encode())
+            conn.execute(f"DROP ROLE {grantor}".encode())
+
+
 # Upgrades and a migrating role that is not a superuser, as on a hosted Postgres
 
 
@@ -428,6 +515,51 @@ def test_upgrade_by_a_role_that_is_not_a_superuser(ledger: Ledger, empty_databas
             conn.execute(sql.SQL("DROP ROLE {}").format(role))
 
 
+def test_reapplying_the_schema_ignores_functions_planted_in_public(
+    ledger: Ledger, empty_database: str
+) -> None:
+    """Before Postgres 15, and in databases upgraded from then, anyone can create in public."""
+    dbname = str(psycopg.conninfo.conninfo_to_dict(empty_database)["dbname"])
+    owner = OwnerLedger(empty_database)
+    owner.migrate()
+    with psycopg.connect(empty_database, autocommit=True) as conn:
+        conn.execute("GRANT CREATE ON SCHEMA public TO PUBLIC")
+    with psycopg.connect(make_conninfo(ledger.db.agent_dsn, dbname=dbname)) as agent:
+        for kind in ("regclass", "regprocedure"):
+            agent.execute(
+                f"CREATE FUNCTION public.format(text, {kind}) RETURNS text LANGUAGE plpgsql "
+                "AS $$ BEGIN RAISE EXCEPTION 'planted code ran'; END $$".encode()
+            )
+        agent.execute(
+            "CREATE FUNCTION public.pg_has_role(text, text, text) RETURNS boolean "
+            "LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'planted code ran'; END $$"
+        )
+        for left, right in (("oid", "regnamespace"), ("oid", "regclass")):
+            agent.execute(
+                f"CREATE FUNCTION public.planted({left}, {right}) RETURNS boolean "
+                "LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'planted code ran'; END $$;"
+                f"CREATE OPERATOR public.= (LEFTARG = {left}, RIGHTARG = {right}, "
+                "FUNCTION = public.planted)".encode()
+            )
+    owner.migrate()
+    owner.close()
+    with psycopg.connect(empty_database, autocommit=True) as plain:
+        plain.execute(SCHEMA_PATH.read_bytes())
+    fresh = OwnerLedger(empty_database)
+    fresh.create_login("ledger_test_agent2", "reviewer_agent")
+    fresh.create_login("ledger_test_agent2", "reviewer_agent")
+    fresh.close()
+
+
+@pytest.mark.parametrize("attribute", ["LOGIN", "CREATEROLE"])
+def test_a_reviewer_owner_with_other_rights_is_not_trusted(ledger: Ledger, attribute: str) -> None:
+    with psycopg.connect(ledger.db.owner_dsn) as conn:
+        conn.execute(f"ALTER ROLE reviewer_owner {attribute}".encode())
+        with pytest.raises(psycopg.errors.RaiseException, match="reviewer_owner"):
+            conn.execute(SCHEMA_PATH.read_bytes())
+        conn.rollback()
+
+
 # The terminal view
 
 
@@ -449,6 +581,42 @@ def test_escape_sequences_reach_the_terminal_escaped(
 
 
 @pytest.mark.usefixtures("empty_queue")
+@pytest.mark.parametrize(
+    "blank", [" ", "\u3164", "\u2800", "\u115f", "\u00a0", "\u200b", " \u034f"]
+)
+def test_blank_padding_cannot_fake_a_line(
+    ledger: Ledger, capsys: pytest.CaptureFixture[str], blank: str
+) -> None:
+    ledger.proposal("LA" + blank * 20 + 'x"  ->  "ok')
+    _review(ledger, ["skip"])
+    shown = capsys.readouterr().out
+    assert blank * 3 not in shown
+    assert 'x\\"' in shown
+
+
+@pytest.mark.usefixtures("empty_queue")
+@pytest.mark.parametrize("hidden", ["\u034f", "\ufe00", "\U000e0100", "\u0301"])
+def test_a_character_that_draws_nothing_is_still_shown(
+    ledger: Ledger, capsys: pytest.CaptureFixture[str], hidden: str
+) -> None:
+    ledger.proposal("NY" + hidden)
+    _review(ledger, ["skip"])
+    shown = capsys.readouterr().out
+    assert shown.isascii()
+    assert '"NY"  ->  "NY\\' in shown
+
+
+@pytest.mark.usefixtures("empty_queue")
+def test_a_value_too_long_to_show_cannot_be_approved(
+    ledger: Ledger, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pid = ledger.proposal("x" * 1000)
+    _review(ledger, ["approve"])
+    assert ledger.agent.execute(pid)["status"] == "denied_without_approval"
+    assert "1000 characters" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("empty_queue")
 @pytest.mark.parametrize("answer", ["", "y", "yes", "a", "approve all", "skip"])
 def test_terminal_treats_anything_unclear_as_skip(ledger: Ledger, answer: str) -> None:
     pid = ledger.proposal()
@@ -467,7 +635,7 @@ def test_terminal_can_approve_withdraw_and_reject(
     _review(ledger, ["reject", "not asked for"])
     assert ledger.agent.execute(pid)["status"] == "denied_rejected"
     shown = capsys.readouterr().out
-    assert "NY  ->  LA" in shown
+    assert '"NY"  ->  "LA"' in shown
     assert [s for s in ("approved", "withdrawn", "rejected") if s in shown.split()] == [
         "approved",
         "withdrawn",
