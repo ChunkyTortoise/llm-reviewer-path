@@ -11,6 +11,7 @@ if find_spec("psycopg") is None:
     collect_ignore = [
         "test_bench_backends.py",
         "test_ledger_boundary.py",
+        "test_ledger_decisions.py",
         "test_ledger_failures.py",
         "test_visuals.py",
     ]

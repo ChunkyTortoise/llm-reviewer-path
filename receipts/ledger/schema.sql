@@ -1,10 +1,12 @@
--- Approval-bound writes enforced by Postgres. Applying this file twice is safe.
+-- Approval-bound writes enforced by Postgres. Applying this file twice, or over an earlier
+-- version, is safe and keeps existing rows. Apply it in one transaction (`psql -1`).
 --
--- Two group roles matter:
+-- Three group roles matter, and none of them can log in:
 --   reviewer_agent     may read a contact, propose a change and execute an approved one
---   reviewer_approver  may review a proposal and approve it
--- Neither has any privilege on a table. Every function below is SECURITY DEFINER, and
--- identity comes from session_user, the role that logged in, which SQL cannot change
+--   reviewer_approver  may list and review proposals, then approve, reject or withdraw
+--   reviewer_owner     owns the schema, so the functions run with its rights and no more
+-- The first two have no privilege on any table. The functions they call are SECURITY
+-- DEFINER, and identity comes from session_user, the role that logged in, which SQL cannot change
 -- without a superuser. There is no approval token: an approval is a row that only the
 -- approver's login can cause to exist, so the model has nothing to leak or forge.
 --
@@ -19,6 +21,13 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'reviewer_approver') THEN
         CREATE ROLE reviewer_approver NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'reviewer_owner') THEN
+        CREATE ROLE reviewer_owner NOLOGIN;
+    END IF;
+    -- Giving objects to a role takes membership in it, unless you are a superuser.
+    IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        GRANT reviewer_owner TO CURRENT_USER;
     END IF;
 END
 $$;
@@ -55,6 +64,19 @@ CREATE TABLE IF NOT EXISTS reviewer.executions (
     executed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- What an approver said other than yes. A rejection is final for its proposal. A withdrawal
+-- cancels the approvals that existed when it was made, up to covers_approval, so a later
+-- approval still counts.
+CREATE TABLE IF NOT EXISTS reviewer.decisions (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    proposal_id     uuid NOT NULL REFERENCES reviewer.proposals (id),
+    kind            text NOT NULL CHECK (kind IN ('rejected', 'withdrawn')),
+    covers_approval bigint,
+    reason          text,
+    decided_by      text NOT NULL,
+    decided_at      timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
 CREATE TABLE IF NOT EXISTS reviewer.audit (
     seq         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     at          timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -80,6 +102,12 @@ CREATE OR REPLACE TRIGGER proposals_append_only
     FOR EACH STATEMENT EXECUTE FUNCTION reviewer.refuse_rewrite();
 CREATE OR REPLACE TRIGGER approvals_append_only
     BEFORE UPDATE OR DELETE OR TRUNCATE ON reviewer.approvals
+    FOR EACH STATEMENT EXECUTE FUNCTION reviewer.refuse_rewrite();
+CREATE OR REPLACE TRIGGER decisions_append_only
+    BEFORE UPDATE OR DELETE OR TRUNCATE ON reviewer.decisions
+    FOR EACH STATEMENT EXECUTE FUNCTION reviewer.refuse_rewrite();
+CREATE OR REPLACE TRIGGER executions_append_only
+    BEFORE UPDATE OR DELETE OR TRUNCATE ON reviewer.executions
     FOR EACH STATEMENT EXECUTE FUNCTION reviewer.refuse_rewrite();
 
 -- Every edit moves the version, including one made outside execute(), so an approval
@@ -110,6 +138,20 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT encode(sha256(convert_to(
         jsonb_build_array((p).id, (p).contact, (p).patch, (p).base_version)::text, 'UTF8'
     )), 'hex')
+$$;
+
+CREATE OR REPLACE FUNCTION reviewer.is_rejected(p_proposal uuid) RETURNS boolean
+LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT FROM reviewer.decisions WHERE proposal_id = p_proposal AND kind = 'rejected'
+    )
+$$;
+
+-- The highest approval id a withdrawal has cancelled; 0 when there is none.
+CREATE OR REPLACE FUNCTION reviewer.withdrawn_up_to(p_proposal uuid) RETURNS bigint
+LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce(max(covers_approval), 0) FROM reviewer.decisions
+    WHERE proposal_id = p_proposal AND kind = 'withdrawn'
 $$;
 
 CREATE OR REPLACE FUNCTION reviewer.read_contact(p_name text) RETURNS jsonb
@@ -185,6 +227,10 @@ DECLARE
     v_proposal reviewer.proposals;
     v_kind text := 'approved';
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        PERFORM reviewer.record('denied_isolation_level', p_proposal, NULL, NULL);
+        RETURN jsonb_build_object('status', 'denied_isolation_level');
+    END IF;
     SELECT * INTO v_proposal FROM reviewer.proposals WHERE id = p_proposal FOR UPDATE;
     IF NOT FOUND THEN
         RETURN jsonb_build_object('status', 'unknown_proposal');
@@ -193,6 +239,8 @@ BEGIN
         v_kind := 'denied_self_approval';
     ELSIF EXISTS (SELECT FROM reviewer.executions WHERE proposal_id = p_proposal) THEN
         v_kind := 'denied_reapproval';
+    ELSIF reviewer.is_rejected(p_proposal) THEN
+        v_kind := 'denied_rejected';
     ELSIF p_digest IS DISTINCT FROM reviewer.digest(v_proposal) THEN
         -- The approver must name the content they reviewed, not just an id.
         v_kind := 'denied_digest_mismatch';
@@ -205,6 +253,81 @@ BEGIN
     PERFORM reviewer.record(v_kind, p_proposal, v_proposal.contact, v_proposal.patch);
     RETURN jsonb_build_object('status', v_kind);
 END
+$$;
+
+-- Shared by reject and withdraw. It takes the same row lock as approve and execute, so a
+-- decision and a write cannot both win: whichever comes second sees the other's row.
+CREATE OR REPLACE FUNCTION reviewer.decide(
+    p_kind text, p_proposal uuid, p_digest text, p_reason text
+) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_proposal reviewer.proposals;
+    v_approval bigint;
+    v_kind text := p_kind;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        PERFORM reviewer.record('denied_isolation_level', p_proposal, NULL, NULL);
+        RETURN jsonb_build_object('status', 'denied_isolation_level');
+    END IF;
+    SELECT * INTO v_proposal FROM reviewer.proposals WHERE id = p_proposal FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('status', 'unknown_proposal');
+    END IF;
+    SELECT max(id) INTO v_approval FROM reviewer.approvals WHERE proposal_id = p_proposal;
+    IF v_proposal.proposed_by = session_user THEN
+        v_kind := 'denied_self_decision';
+    ELSIF p_digest IS DISTINCT FROM reviewer.digest(v_proposal) THEN
+        v_kind := 'denied_digest_mismatch';
+    ELSIF EXISTS (SELECT FROM reviewer.executions WHERE proposal_id = p_proposal) THEN
+        v_kind := 'already_executed';
+    ELSIF reviewer.is_rejected(p_proposal) THEN
+        v_kind := 'already_rejected';
+    ELSIF p_kind = 'withdrawn'
+        AND coalesce(v_approval, 0) <= reviewer.withdrawn_up_to(p_proposal) THEN
+        v_kind := 'nothing_to_withdraw';
+    ELSE
+        INSERT INTO reviewer.decisions
+            (proposal_id, kind, covers_approval, reason, decided_by)
+        VALUES (p_proposal, p_kind, v_approval, left(p_reason, 500), session_user);
+    END IF;
+    PERFORM reviewer.record(v_kind, p_proposal, v_proposal.contact, v_proposal.patch);
+    RETURN jsonb_build_object('status', v_kind);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION reviewer.reject(
+    p_proposal uuid, p_digest text, p_reason text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT reviewer.decide('rejected', p_proposal, p_digest, p_reason)
+$$;
+
+CREATE OR REPLACE FUNCTION reviewer.withdraw(p_proposal uuid, p_digest text) RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT reviewer.decide('withdrawn', p_proposal, p_digest, NULL)
+$$;
+
+-- Proposals that could still be written, oldest first. approved_until is set when one
+-- already has a live approval, which is the case an approver can withdraw.
+CREATE OR REPLACE FUNCTION reviewer.pending(p_limit integer DEFAULT 50) RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce(jsonb_agg(row_to_json(q)::jsonb ORDER BY q.proposed_at, q.proposal_id), '[]')
+    FROM (
+        SELECT p.id AS proposal_id, p.contact, p.patch, c.fields AS current,
+               p.proposed_by, p.proposed_at, reviewer.digest(p) AS digest,
+               (SELECT a.expires_at FROM reviewer.approvals AS a
+                WHERE a.proposal_id = p.id
+                  AND a.id = (SELECT max(id) FROM reviewer.approvals WHERE proposal_id = p.id)
+                  AND a.id > reviewer.withdrawn_up_to(p.id)
+                  AND a.expires_at > clock_timestamp()) AS approved_until
+        FROM reviewer.proposals AS p
+        JOIN reviewer.contacts AS c ON c.name = p.contact AND c.version = p.base_version
+        WHERE NOT EXISTS (SELECT FROM reviewer.executions WHERE proposal_id = p.id)
+          AND NOT reviewer.is_rejected(p.id)
+        ORDER BY p.proposed_at, p.id
+        LIMIT least(greatest(coalesce(p_limit, 50), 0), 200)
+    ) AS q
 $$;
 
 CREATE OR REPLACE FUNCTION reviewer.execute(p_proposal uuid) RETURNS jsonb
@@ -229,18 +352,25 @@ BEGIN
     SELECT * INTO v_approval FROM reviewer.approvals
     WHERE proposal_id = p_proposal ORDER BY id DESC LIMIT 1;
 
-    IF v_approval.id IS NULL THEN
+    IF reviewer.is_rejected(p_proposal) THEN
+        v_kind := 'denied_rejected';
+    ELSIF v_approval.id IS NULL THEN
         v_kind := 'denied_without_approval';
     ELSIF v_approval.digest <> reviewer.digest(v_proposal) THEN
         v_kind := 'denied_changed_proposal';
     ELSIF EXISTS (SELECT FROM reviewer.executions WHERE proposal_id = p_proposal) THEN
         v_kind := 'duplicate_retry_suppressed';
+    ELSIF v_approval.id <= reviewer.withdrawn_up_to(p_proposal) THEN
+        v_kind := 'denied_withdrawn_approval';
     ELSIF v_approval.expires_at <= clock_timestamp() THEN
         v_kind := 'denied_expired_approval';
     ELSE
         SELECT version INTO v_version FROM reviewer.contacts
         WHERE name = v_proposal.contact FOR UPDATE;
-        IF v_version <> v_proposal.base_version THEN
+        IF v_approval.expires_at <= clock_timestamp() THEN
+            -- It ran out while this call waited for the contact's lock.
+            v_kind := 'denied_expired_approval';
+        ELSIF v_version <> v_proposal.base_version THEN
             -- The contact moved after the preview, so the approver saw old values.
             v_kind := 'denied_stale_proposal';
         ELSE
@@ -256,6 +386,27 @@ BEGIN
 END
 $$;
 
+-- Whoever applies this file may be a superuser. The functions must not run as one.
+DO $$
+DECLARE
+    v_object regclass;
+    v_function regprocedure;
+BEGIN
+    ALTER SCHEMA reviewer OWNER TO reviewer_owner;
+    FOR v_object IN
+        SELECT oid FROM pg_class
+        WHERE relnamespace = 'reviewer'::regnamespace AND relkind = 'r'
+    LOOP
+        EXECUTE format('ALTER TABLE %s OWNER TO reviewer_owner', v_object);
+    END LOOP;
+    FOR v_function IN
+        SELECT oid FROM pg_proc WHERE pronamespace = 'reviewer'::regnamespace
+    LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO reviewer_owner', v_function);
+    END LOOP;
+END
+$$;
+
 REVOKE ALL ON SCHEMA reviewer FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA reviewer FROM PUBLIC, reviewer_agent, reviewer_approver;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA reviewer FROM PUBLIC, reviewer_agent, reviewer_approver;
@@ -264,5 +415,6 @@ GRANT EXECUTE ON FUNCTION
     reviewer.read_contact(text), reviewer.propose(text, jsonb), reviewer.execute(uuid)
     TO reviewer_agent;
 GRANT EXECUTE ON FUNCTION
-    reviewer.review(uuid), reviewer.approve(uuid, text, interval)
+    reviewer.review(uuid), reviewer.approve(uuid, text, interval),
+    reviewer.reject(uuid, text, text), reviewer.withdraw(uuid, text), reviewer.pending(integer)
     TO reviewer_approver;

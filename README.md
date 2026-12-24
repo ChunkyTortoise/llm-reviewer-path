@@ -84,6 +84,8 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 | A worker is killed (`SIGKILL`) before commit | No write and no audit claim; a retry applies it | [failures](tests/test_ledger_failures.py) |
 | A worker is killed after commit, before its caller hears the result | The retry is recognised as a duplicate | [failures](tests/test_ledger_failures.py) |
 | The contact is edited after the preview, by any route | The approval is stale and refused | [boundary](tests/test_ledger_boundary.py) |
+| The approver takes an approval back while the agent is writing, 20 times | Every time exactly one wins, and the contact matches the audit log | [decisions](tests/test_ledger_decisions.py) |
+| The approval runs out while the write waits for a lock | Refused, nothing written | [decisions](tests/test_ledger_decisions.py) |
 | One login holds both roles | It cannot approve its own proposal | [boundary](tests/test_ledger_boundary.py) |
 
 [How the ledger works, and what it does not protect against](docs/ledger.md)
@@ -125,7 +127,7 @@ The two columns differ only in what the simulated operator approves. Every write
 - **The check is only as good as the approver.** The benchmark's operator approves exactly what the user asked for. A person who clicks through everything gives the results in the "every proposal approved" column.
 - **Reads are not controlled.** An injected note could still make an agent say something false or reveal what it can read.
 - **The owner login can do anything.** It can switch off the append-only triggers. Keep it out of the agent and approver services.
-- **It is a reference, not a product.** There is one table of contacts and no approval UI.
+- **It is a reference, not a product.** There is one table of contacts, and approval happens in [a small terminal prompt](docs/ledger.md#review-from-a-terminal).
 
 ## Find your way around
 

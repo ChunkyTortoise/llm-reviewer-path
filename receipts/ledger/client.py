@@ -1,7 +1,7 @@
 """Clients for the Postgres ledger in `schema.sql`, one per role.
 
 The agent process gets a connection string that can only propose and execute; the
-approver process gets one that can only review and approve. The rules live in the
+approver process gets one that can only review, approve, reject and withdraw. The rules live in the
 database, so a bug (or a compromised agent) on this side cannot skip them.
 
 Works on any Postgres 14+; written for Neon. Calls are single statements with no session
@@ -90,6 +90,41 @@ class ApproverLedger(_Client):
             ttl_seconds,
         )
 
+    def reject(self, proposal_id: str, digest: str, reason: str | None = None) -> dict[str, Any]:
+        """Refuse the proposal for good. The agent sees the refusal, never the reason."""
+        return self._call(
+            sql.SQL("SELECT reviewer.reject(%s, %s, %s)"), uuid.UUID(proposal_id), digest, reason
+        )
+
+    def withdraw(self, proposal_id: str, digest: str) -> dict[str, Any]:
+        """Take back an approval that has not been used yet."""
+        return self._call(
+            sql.SQL("SELECT reviewer.withdraw(%s, %s)"), uuid.UUID(proposal_id), digest
+        )
+
+    def pending(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Proposals that could still be written, oldest first (at most 200)."""
+        row = self._conn.execute("SELECT reviewer.pending(%s)", (limit,)).fetchone()
+        assert row is not None
+        result: list[dict[str, Any]] = row[0]
+        return result
+
+
+# Rights a login could hold besides its reviewer group: attributes, other memberships, and
+# anything it owns or was granted directly, in any database on the server.
+_OTHER_RIGHTS = """
+    SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
+        OR EXISTS (
+            SELECT FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+            WHERE m.member = r.oid AND g.rolname NOT IN ('reviewer_agent', 'reviewer_approver')
+        )
+        OR EXISTS (
+            SELECT FROM pg_shdepend d
+            WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = r.oid
+        )
+    FROM pg_roles r WHERE r.rolname = %s
+"""
+
 
 class OwnerLedger(_Client):
     """Schema owner: provisioning and inspection. Never given to an agent or approver."""
@@ -98,11 +133,17 @@ class OwnerLedger(_Client):
         self._conn.execute(SCHEMA_PATH.read_bytes())
 
     def create_login(self, name: str, group: str) -> str:
-        """Create (or re-password) a login in `group` only; return its connection string."""
+        """Create (or re-password) a login in `group` only; return its connection string.
+
+        An existing role is reused only if it has no other rights. Otherwise the "agent"
+        could, for example, keep an old UPDATE grant and never need an approval.
+        """
         others = {"reviewer_agent": "reviewer_approver", "reviewer_approver": "reviewer_agent"}
         other = others[group]
         password = secrets.token_urlsafe(24)
-        exists = self._conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (name,)).fetchone()
+        exists = self._conn.execute(_OTHER_RIGHTS, (name,)).fetchone()
+        if exists is not None and exists[0]:
+            raise ValueError(f"role {name!r} already has other rights; use a new login name")
         verb = "ALTER ROLE {} LOGIN PASSWORD {}" if exists else "CREATE ROLE {} LOGIN PASSWORD {}"
         self._conn.execute(sql.SQL(verb).format(sql.Identifier(name), sql.Literal(password)))
         self._conn.execute(
