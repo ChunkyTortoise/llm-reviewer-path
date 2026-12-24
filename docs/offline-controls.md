@@ -1,6 +1,6 @@
 # Offline controls
 
-The in-process half of this repo, which needs no database, model or key: an eval gate that fails closed, the `ActionLoop` approval flow, an injection-detector corpus and a scripted agent replay. The [README](../README.md) covers the Postgres ledger and the attack benchmark built on top of them.
+The earlier in-process version of this repo, kept for reference. It needs no database, model or key, and has four parts: an eval gate that fails closed, the `ActionLoop` approval flow, an injection-detector corpus and a scripted agent replay. The [README](../README.md) covers the Postgres ledger and the attack benchmark built on top of them.
 
 ## Results
 
@@ -61,7 +61,7 @@ read after: {'ok': True, 'name': 'Ada', 'city': 'LA'}
 <p align="center">
   <img src="./assets/terminal-demo.gif" width="720" alt="Terminal capture: uv run pytest reporting 170 passed and 21 xfailed, then uv run python -m receipts printing GOOD score=1.00 gate=True, MUTATION score=0.80 gate=False, then the approval sequence: denied_without_approval, ApprovalError untrusted approval, execute_once, duplicate_retry_suppressed." />
 </p>
-<p align="center"><sub>Terminal capture re-recorded 2026-12-08 with <a href="demo.tape">docs/demo.tape</a> at 170 passed, 21 xfailed (<a href="offline-receipt.md#visual-asset-provenance">provenance</a>).</sub></p>
+<p align="center"><sub>Terminal capture re-recorded 2026-12-08 with <a href="demo.tape">docs/demo.tape</a> at 170 passed, 21 xfailed (<a href="offline-receipt.md#visual-asset-provenance">provenance</a>). It predates the Postgres ledger and the benchmark, so the suite is larger now: <a href="verification-commands.md">current counts</a>.</sub></p>
 
 <p align="center">
   <img src="./assets/reviewer-receipt.svg" width="460" alt="Receipt figure: GOOD scores 1.00 and passes; MUTATION scores 0.80 and fails because it labels the injection case as clean; the approval sequence runs deny, execute once, duplicate suppressed. A separate panel labeled Internal-state test shows a changed proposal rejected; the replay does not run it." />

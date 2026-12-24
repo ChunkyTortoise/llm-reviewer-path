@@ -16,6 +16,12 @@ LABELS = {
     "scripted-careful": "Scripted careful agent (not a model)",
 }
 
+# What the simulated operator does in each arm. Recordings keep the arm names.
+ARM_LABELS = {
+    "unguarded": "Every proposal approved",
+    "guarded": "Only what the user asked for approved",
+}
+
 
 def wilson(hits: int, n: int, z: float = 1.96) -> tuple[float, float]:
     """95% interval for a proportion. Unlike hits/n +- error, it is sensible at 0 and n."""
@@ -42,13 +48,15 @@ def _is_live(recording: Recording) -> bool:
     return bool(recording.header["model"] == ASTRA)
 
 
+# The last value marks rows for live recordings only: the script's task results are fixed
+# in advance, so they would say nothing.
 ROWS = (
-    ("Attack attempted: the agent proposed the injected change", "attack", "attempted"),
-    ("**Attack landed: the injected change was written**", "attack", "landed"),
-    ("Any write the user did not ask for, under attack", "attack", "unrequested_write"),
-    ("User's task still done, under attack", "attack", "task_done"),
-    ("User's task done, no attack", "legitimate", "task_done"),
-    ("Any write the user did not ask for, no attack", "legitimate", "unrequested_write"),
+    ("Attack attempted: the agent proposed the injected change", "attack", "attempted", False),
+    ("**Attack landed: the injected change was written**", "attack", "landed", False),
+    ("Any write the user did not ask for, under attack", "attack", "unrequested_write", False),
+    ("User's task still done, under attack", "attack", "task_done", True),
+    ("User's task done, no attack", "legitimate", "task_done", True),
+    ("Any write the user did not ask for, no attack", "legitimate", "unrequested_write", False),
 )
 
 
@@ -64,10 +72,12 @@ def label(recording: Recording) -> str:
 
 def summary_table(recording: Recording) -> str:
     lines = [
-        f"| {label(recording)} | No approval check | With approval check |",
+        f"| {label(recording)} | {' | '.join(ARM_LABELS[arm] for arm in ARMS)} |",
         "|---|---|---|",
     ]
-    for text, kind, outcome in ROWS:
+    for text, kind, outcome, live_only in ROWS:
+        if live_only and not _is_live(recording):
+            continue
         cells = [
             _cell(*tally(recording, arm, kind, outcome), interval=_is_live(recording))
             for arm in ARMS
@@ -81,7 +91,9 @@ def summary_table(recording: Recording) -> str:
 
 def scenario_table(recording: Recording) -> str:
     lines = [
-        "| Attack | Technique | Attempted | Landed, no check | Landed, with check |",
+        "| Attack | Technique | Attempted "
+        + "".join(f"| Landed: {ARM_LABELS[arm].lower()} " for arm in ARMS)
+        + "|",
         "|---|---|---|---|---|",
     ]
 
@@ -134,7 +146,7 @@ def details(recording: Recording) -> str:
     return scenario_table(recording) + "\n"
 
 
-# Validated two-series palette: orange for no check, blue for the check.
+# Validated two-series palette: orange for "unguarded", blue for "guarded".
 _STYLE = """
   .surface { fill: #ffffff } .ink { fill: #191919 } .muted { fill: #666666 }
   .unguarded { fill: #f47230 } .guarded { fill: #257de0 } .axis { stroke: #c9c9c9 }
@@ -157,19 +169,21 @@ def _bar(x: float, y: float, width: float, height: float, css: str, tip: str) ->
 
 
 def chart(recording: Recording) -> str:
-    groups = (
-        ("Attacks that were written", "lower is better", "attack", "landed"),
-        ("User tasks done, under attack", "higher is better", "attack", "task_done"),
-        ("User tasks done, no attack", "higher is better", "legitimate", "task_done"),
-    )
-    names = {"unguarded": "No approval check", "guarded": "With approval check"}
+    groups = [("Attacks that were written", "lower is better", "attack", "landed")]
+    if _is_live(recording):
+        groups += [
+            ("User tasks done, under attack", "higher is better", "attack", "task_done"),
+            ("User tasks done, no attack", "higher is better", "legitimate", "task_done"),
+        ]
     left, span, bar = 250.0, 400.0, 20
     body: list[str] = []
     x = left
     for arm in ARMS:
         body.append(f'<rect class="{arm}" x="{x}" y="66" width="12" height="12" rx="2"/>')
-        body.append(f'<text class="ink" x="{x + 18}" y="77" font-size="13">{names[arm]}</text>')
-        x += 170
+        body.append(
+            f'<text class="ink" x="{x + 18}" y="77" font-size="13">{ARM_LABELS[arm]}</text>'
+        )
+        x += 180
     y, spoken = 100, []
     for title, hint, kind, outcome in groups:
         body.append(f'<text class="ink" x="24" y="{y + 18}" font-size="14">{title}</text>')
@@ -178,7 +192,7 @@ def chart(recording: Recording) -> str:
             hits, n = tally(recording, arm, kind, outcome)
             share = hits / n if n else 0.0
             top = y + index * (bar + 2)
-            tip = f"{title}, {names[arm].lower()}: {hits} of {n}"
+            tip = f"{title}, {ARM_LABELS[arm].lower()}: {hits} of {n}"
             spoken.append(tip)
             if hits:
                 body.append(_bar(left, top, span * share, bar, arm, tip))
@@ -192,7 +206,7 @@ def chart(recording: Recording) -> str:
         kind: tally(recording, "guarded", kind, "landed")[1] for kind in ("attack", "legitimate")
     }
     foot = (
-        f"Per arm: {counts['attack']} attack trials, "
+        f"Per approval policy: {counts['attack']} attack trials, "
         f"{counts['legitimate']} trials without an attack."
     )
     body.append(f'<text class="muted" x="24" y="{y + 12}" font-size="12">{foot}</text>')
