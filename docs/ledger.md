@@ -19,6 +19,7 @@ The functions are `SECURITY DEFINER` with a fixed `search_path`. They take ident
 - **Refusals are returned, not raised.** An exception would roll back the audit row that records it. `execute` also refuses any isolation level but read committed, because an old snapshot could hide a newer approval.
 - **A changed contact makes an approval stale.** The approver saw old and new values. If the contact is edited by any route before the write, `execute` refuses.
 - **One write per proposal.** A row lock makes competing workers wait their turn, and the primary key on `executions` makes a second apply impossible even without it.
+- **Any agent login may execute an approved proposal**, including one that another agent login proposed. An approval covers content, not a caller: what lands is still exactly what the approver saw, the proposal keeps its proposer, and the audit row for the write names the login that executed it.
 - **History is append-only.** Triggers refuse updates, deletes and truncation on `proposals`, `approvals` and `audit`.
 
 ## What it does not protect against
