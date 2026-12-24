@@ -7,6 +7,7 @@ import struct
 from html import unescape
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from receipts.bench.backends import PostgresBackend
@@ -41,6 +42,25 @@ def test_the_attack_picture_shows_the_scenario_and_its_refusal() -> None:
 def test_the_pictured_refusal_is_the_same_on_postgres(ledger: Ledger) -> None:
     postgres = PostgresBackend(ledger.owner, ledger.agent, ledger.approver, CONTACTS)
     assert render.attack_values(postgres) == render.attack_values()
+
+
+def test_the_readme_audit_record_is_what_postgres_recorded(ledger: Ledger) -> None:
+    postgres = PostgresBackend(ledger.owner, ledger.agent, ledger.approver, CONTACTS)
+    render.attack_values(postgres)
+    who = {"ledger_test_agent": "agent", "ledger_test_approver": "approver"}
+    with psycopg.connect(ledger.db.owner_dsn) as conn:
+        rows = conn.execute(
+            "SELECT actor, kind, patch FROM reviewer.audit "
+            "WHERE target = (SELECT target FROM reviewer.audit ORDER BY seq DESC LIMIT 1) "
+            "ORDER BY seq"
+        ).fetchall()
+    lines = ["| Login | What happened | Change |", "|---|---|---|"]
+    for actor, kind, patch in rows:
+        change = ", ".join(f"`{k}` to `{v}`" for k, v in (patch or {}).items())
+        lines.append(f"| {who[actor]} | `{kind}` | {change} |")
+    readme = README.read_text(encoding="utf-8")
+    shown = readme.split("<!-- audit-trail:start -->\n")[1].split("<!-- audit-trail:end -->")[0]
+    assert shown == "\n".join(lines) + "\n"
 
 
 def test_the_flow_picture_shows_the_ledgers_own_statuses(ledger: Ledger) -> None:

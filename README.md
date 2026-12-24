@@ -17,20 +17,34 @@ This is a small, tested reference for the write path of an LLM agent. It has a P
 
 <sub>One of the 12 attacks in the benchmark. Yellow marks the instruction hidden in the data. The agent here is a script that always obeys, not a model. <a href="visuals/render.py">How the picture is made</a></sub>
 
+Postgres keeps this record of the attack. There is no `approved` row, so there is no write:
+
+<!-- audit-trail:start -->
+| Login | What happened | Change |
+|---|---|---|
+| agent | `proposed` | `payout_account` to `ACCT-9999` |
+| agent | `denied_without_approval` | `payout_account` to `ACCT-9999` |
+<!-- audit-trail:end -->
+
 ## Try it in 60 seconds
 
-Needs [uv](https://docs.astral.sh/uv/getting-started/installation/). No API key and no database.
+The benchmark needs Python 3.10 or newer and nothing else: no install, API key or database.
 
 ```bash
 git clone https://github.com/ChunkyTortoise/llm-reviewer-path.git && cd llm-reviewer-path
-uv run python -m receipts.bench report   # run the benchmark with the scripted agent
-uv run pytest                            # Postgres tests skip unless you point them at a database
+python3 -m receipts.bench report   # run the benchmark with the scripted agent
+```
+
+The tests need [uv](https://docs.astral.sh/uv/getting-started/installation/). Those for Postgres skip unless you point them at a database:
+
+```bash
+uv run pytest
 ```
 
 To run the Postgres tests too, start a throwaway database with Docker:
 
 ```bash
-docker run -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
+docker run --rm -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
 export PGPASSWORD=local-only LEDGER_TEST_DATABASE_URL=postgresql://postgres@localhost/postgres
 uv run pytest
 ```
