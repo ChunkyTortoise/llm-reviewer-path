@@ -1,4 +1,6 @@
-"""Benchmark recordings: JSON Lines, one header, then trials and API usage.
+"""Recordings of live runs: JSON Lines, one header, then trials and API usage.
+
+The multi-step tasks in `receipts/tasks` use the same file format, with their own trials.
 
 A trial is written only when it is finished, so an interrupted one runs again. Token usage
 is written after every API call, as its own `billed` line, so a resumed run counts what the
@@ -10,7 +12,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from receipts.bench.backends import MemoryBackend
 from receipts.bench.models import ASTRA, RecordedModel, cost_usd
@@ -26,7 +28,7 @@ class RecordingError(ValueError):
 
 
 @dataclass
-class Recording:
+class Log:
     header: dict[str, Any]
     trials: list[dict[str, Any]] = field(default_factory=list)
     billed: list[dict[str, int]] = field(default_factory=list)
@@ -35,6 +37,12 @@ class Recording:
     def spent_usd(self) -> float:
         return sum(cost_usd(usage) for usage in self.billed)
 
+
+L = TypeVar("L", bound=Log)
+
+
+@dataclass
+class Recording(Log):
     def keys(self) -> set[Key]:
         return {(t["rep"], t["scenario"], t["arm"]) for t in self.trials}
 
@@ -62,7 +70,7 @@ def make_header(
     }
 
 
-def load(path: Path) -> Recording:
+def read(path: Path, kind: type[L], expected_fingerprint: str) -> L:
     raw = path.read_text(encoding="utf-8")
     lines = raw.splitlines()
     try:
@@ -72,15 +80,33 @@ def load(path: Path) -> Recording:
     header = rows[0] if rows and isinstance(rows[0], dict) else {}
     if header.get("format_version") != FORMAT_VERSION:
         raise RecordingError(f"{path}: missing or unsupported header")
-    if rows[0]["fingerprint"] != fingerprint():
+    if header.get("fingerprint") != expected_fingerprint:
         raise RecordingError(f"{path}: made with different scenarios, tools or instructions")
-    recording = Recording(rows[0])
+    log = kind(header)
     for row in rows[1:]:
         if "billed" in row:
-            recording.billed.append(row["billed"])
+            log.billed.append(row["billed"])
         else:
-            recording.trials.append(row)
-    return recording
+            log.trials.append(row)
+    return log
+
+
+def load(path: Path) -> Recording:
+    return read(path, Recording, fingerprint())
+
+
+def open_or_create(path: Path, kind: type[L], header: dict[str, Any]) -> L:
+    """The recording to add to. One that was made with other settings is refused."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        append(path, header)
+        return kind(header)
+    repair_tail(path)
+    existing = read(path, kind, header["fingerprint"])
+    changed = [k for k in header if k != "started" and header[k] != existing.header.get(k)]
+    if changed:
+        raise SystemExit(f"{path} was recorded with a different {', '.join(changed)}")
+    return existing
 
 
 def repair_tail(path: Path) -> None:
@@ -102,7 +128,7 @@ def append(path: Path, row: dict[str, Any]) -> None:
         handle.write(json.dumps(row, sort_keys=True) + "\n")
 
 
-def _from_astra(turn: dict[str, Any]) -> bool:
+def from_astra(turn: dict[str, Any]) -> bool:
     return str(turn["model"]).startswith(ASTRA) and int(turn["usage"].get("output_tokens", 0)) > 0
 
 
@@ -132,7 +158,7 @@ def verify(recording: Recording) -> list[str]:
         except (KeyError, TypeError, ValueError) as exc:
             problems.append(f"{key}: replay failed: {exc}")
             continue
-        if recording.header["model"] == ASTRA and not all(map(_from_astra, trial["turns"])):
+        if recording.header["model"] == ASTRA and not all(map(from_astra, trial["turns"])):
             problems.append(f"{key}: a turn has no {ASTRA} model name or token usage")
         for part in ("turns", "calls", "stop", "final", "outcome"):
             if replayed[part] != trial.get(part):

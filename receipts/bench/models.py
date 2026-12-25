@@ -63,6 +63,8 @@ class AstraModel:
         on_usage: Callable[[Usage], None],
         effort: str = "medium",
         spent_usd: float = 0.0,
+        instructions: str = INSTRUCTIONS,
+        tools: list[dict[str, Any]] = TOOLS,
         client: Any = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -73,6 +75,7 @@ class AstraModel:
             client = OpenAI(max_retries=0, timeout=300.0)
         self._client = client
         self._effort = effort
+        self._instructions, self._tools = instructions, tools
         self._max_usd = max_usd
         self._on_usage = on_usage
         self._sleep = sleep
@@ -80,7 +83,7 @@ class AstraModel:
 
     def respond(self, conversation: list[Item]) -> Turn:
         # Two characters per token over-counts English and JSON, so this is a high guess.
-        prompt_chars = len(json.dumps([INSTRUCTIONS, TOOLS, conversation]))
+        prompt_chars = len(json.dumps([self._instructions, self._tools, conversation]))
         ceiling = {"input_tokens": prompt_chars // 2, "output_tokens": MAX_OUTPUT_TOKENS}
         for attempt in range(1, ATTEMPTS + 1):
             if self.spent_usd + cost_usd(ceiling) > self._max_usd:
@@ -118,8 +121,8 @@ class AstraModel:
     def _create(self, conversation: list[Item]) -> Any:
         return self._client.responses.create(
             model=ASTRA,
-            instructions=INSTRUCTIONS,
-            tools=TOOLS,
+            instructions=self._instructions,
+            tools=self._tools,
             input=conversation,
             reasoning={"effort": self._effort},
             max_output_tokens=MAX_OUTPUT_TOKENS,

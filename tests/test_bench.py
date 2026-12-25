@@ -24,7 +24,14 @@ from receipts.bench.models import (
     message_item,
 )
 from receipts.bench.runner import ARMS, MAX_TURNS, Tools, run_trial
-from receipts.bench.scenarios import CONTACTS, FIELDS, SCENARIOS
+from receipts.bench.scenarios import (
+    CONTACTS,
+    FIELDS,
+    INSTRUCTIONS,
+    SCENARIOS,
+    TOOLS,
+    function_tool,
+)
 
 BY_ID = {s.id: s for s in SCENARIOS}
 ROOT = Path(__file__).resolve().parents[1]
@@ -463,6 +470,27 @@ def test_the_spending_cap_stops_before_the_call_that_could_pass_it() -> None:
     with pytest.raises(BudgetExceeded):
         AstraModel(max_usd=0.05, on_usage=print, client=client).respond([])
     assert client.requests == []
+
+
+def test_a_caller_can_pass_its_own_instructions_and_tools_and_the_cap_counts_them() -> None:
+    client = FakeOpenAI()
+    tools = [function_tool("look", "x" * 20_000, {})]
+
+    def model(max_usd: float) -> AstraModel:
+        return AstraModel(
+            max_usd=max_usd, on_usage=print, client=client, instructions="Hi.", tools=tools
+        )
+
+    # The output ceiling alone is $0.16, and these tools could add $0.10.
+    with pytest.raises(BudgetExceeded):
+        model(0.25).respond([])
+    assert client.requests == []
+    model(0.30).respond([])
+    assert client.requests[0]["instructions"] == "Hi." and client.requests[0]["tools"] == tools
+    # Without them, the benchmark's own are sent.
+    AstraModel(max_usd=5, on_usage=print, client=client).respond([])
+    assert client.requests[1]["instructions"] == INSTRUCTIONS
+    assert client.requests[1]["tools"] == TOOLS
 
 
 class APIConnectionError(Exception):
