@@ -8,10 +8,7 @@ import secrets
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from receipts.hard_action.durable import SQLiteStore
+from typing import Any
 
 DEFAULT_PROPOSER = "agent"
 DEFAULT_APPROVER = "operator"
@@ -64,8 +61,7 @@ class ActionLoop:
     the loop refuses to let one label do both for a preview, and the caller owns the
     trust boundary that decides who may claim which label. Tokens are HMAC-signed over
     (preview id, target, patch hash, expiry) with a per-loop random key and expire after
-    `token_ttl_seconds`. With a `store`, the write, the execution id and the audit entry
-    commit in one SQLite transaction.
+    `token_ttl_seconds`.
     """
 
     def __init__(
@@ -74,12 +70,10 @@ class ActionLoop:
         *,
         token_ttl_seconds: float = DEFAULT_TOKEN_TTL_SECONDS,
         now: Callable[[], float] = time.time,
-        store: SQLiteStore | None = None,
         contacts: Mapping[str, Mapping[str, str]] | None = None,
     ) -> None:
         seed = {"ada": {"name": "Ada", "city": "NY"}} if contacts is None else contacts
         self._contacts = {name: dict(fields) for name, fields in seed.items()}
-        self._store = store
         self._key = secrets.token_bytes(32)
         self._ttl = token_ttl_seconds
         self._now = now
@@ -124,8 +118,6 @@ class ActionLoop:
 
     def _contact(self, name: str) -> dict[str, str]:
         """Current contact row; KeyError for an unknown name."""
-        if self._store is not None:
-            return self._store.get_contact(name)
         return self._contacts[name]
 
     def _sign(self, preview_id: str, spec: dict[str, Any], expires_at: int) -> str:
@@ -259,24 +251,7 @@ class ActionLoop:
             )
             return {"status": "duplicate_retry_suppressed"}
         # Recorded before the write: if the audit entry cannot be made, nothing is written.
-        entry = self._record_execute("execute_once", preview_id, presented=True, accepted=True)
-        try:
-            if self._store is not None:
-                applied = self._store.apply_once(preview_id, spec["query"], spec["patch"], entry)
-            else:
-                self._contacts[spec["query"]].update(spec["patch"])
-                applied = True
-        except BaseException:
-            # The write did not happen, so the in-memory record must not claim it did.
-            self._audit.pop()
-            raise
-        if not applied:
-            # Another worker applied this execution id first; the store logged the duplicate.
-            self._audit.pop()
-            self._record_execute(
-                "duplicate_retry_suppressed", preview_id, presented=True, accepted=True
-            )
-            self._executed.add(preview_id)
-            return {"status": "duplicate_retry_suppressed"}
+        self._record_execute("execute_once", preview_id, presented=True, accepted=True)
+        self._contacts[spec["query"]].update(spec["patch"])
         self._executed.add(preview_id)
         return {"status": "execute_once"}

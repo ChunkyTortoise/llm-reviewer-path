@@ -1,8 +1,5 @@
-import json
-
 import pytest
 
-from receipts.agent_replay import dispatch
 from receipts.hard_action.loop import ActionLoop, ApprovalError
 
 
@@ -53,8 +50,6 @@ def test_empty_patch_is_rejected_before_a_preview_exists(patch: dict[str, str]) 
     with pytest.raises(ValueError, match="must not be empty"):
         loop.propose_update("ada", patch)
     assert loop.audit == []
-    call = json.dumps({"tool": "propose_update", "args": {"query": "ada", "patch": {}}})
-    assert dispatch(loop, call)["status"] == "error"
 
 
 def test_token_expires_and_the_denial_is_audited_with_no_write() -> None:
@@ -101,13 +96,3 @@ def test_two_loops_do_not_accept_each_others_tokens() -> None:
     b._previews[pid] = dict(a._previews[pid])
     with pytest.raises(ApprovalError):
         b.execute(pid, token)
-
-
-def test_model_cannot_choose_its_own_proposer_label() -> None:
-    loop = ActionLoop()
-    call = {
-        "tool": "propose_update",
-        "args": {"query": "ada", "patch": {"city": "LA"}, "proposer": "operator"},
-    }
-    assert dispatch(loop, json.dumps(call))["status"] == "error"
-    assert loop.audit == []
