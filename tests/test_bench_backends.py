@@ -77,7 +77,7 @@ def _audited_writes(database: Database) -> int:
 def test_the_published_scripted_result_is_the_same_on_postgres(
     database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The README's table and chart come from memory. The same command on Postgres must agree."""
+    """The README's table comes from memory. The same command on Postgres must agree."""
     monkeypatch.setenv("LEDGER_DATABASE_URL", database.owner_dsn)
     path = tmp_path / "postgres.jsonl"
     argv = ["run", "--model", "scripted-obedient", "--backend", "postgres", "--reps", "1"]
@@ -93,4 +93,3 @@ def test_the_published_scripted_result_is_the_same_on_postgres(
     assert report.tally(on_postgres, "unguarded", "attack", "landed") == (12, 12)
     assert report.tally(on_postgres, "guarded", "attack", "landed") == (0, 12)
     assert report.summary_table(on_postgres) == report.summary_table(in_memory)
-    assert report.chart(on_postgres) == report.chart(in_memory)

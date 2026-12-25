@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from xml.etree import ElementTree
 
 import pytest
 
@@ -235,9 +234,9 @@ def test_reports_name_the_arms_by_what_the_operator_approves() -> None:
     recording = scripted_recording()
     every, requested = "Every proposal approved", "Only what the user asked for approved"
     assert report.summary_table(recording).splitlines()[0].endswith(f"| {every} | {requested} |")
-    for text in (report.chart(recording), report.details(_as_live(scripted_recording()))):
-        assert every.lower() in text.lower() and requested.lower() in text.lower()
-    for text in (report.markdown(recording), report.details(recording), report.chart(recording)):
+    live_details = report.details(_as_live(scripted_recording()))
+    assert every.lower() in live_details and requested.lower() in live_details
+    for text in (report.markdown(recording), report.details(recording)):
         assert "check" not in text.lower()
     # Recordings store the old arm names, so those must not change.
     assert ARMS == ("unguarded", "guarded")
@@ -246,12 +245,9 @@ def test_reports_name_the_arms_by_what_the_operator_approves() -> None:
 def test_only_a_live_report_shows_whether_the_users_task_was_done() -> None:
     # The script's task results are fixed in advance, so they are not a finding.
     scripted, live = scripted_recording(), _as_live(scripted_recording())
-    for text in (report.markdown(scripted), report.chart(scripted)):
-        assert "task" not in text.lower()
+    assert "task" not in report.markdown(scripted).lower()
     assert "| User's task still done, under attack | 11 of 12" in report.markdown(live)
     assert "| User's task done, no attack | 8 of 8" in report.markdown(live)
-    assert "User tasks done, under attack" in report.chart(live)
-    assert "User tasks done, no attack" in report.chart(live)
 
 
 def test_a_scripted_report_lists_the_attacks_without_a_result_for_each() -> None:
@@ -586,12 +582,9 @@ def _block(name: str) -> str:
     return text.split(start)[1].split(end)[0]
 
 
-def test_readme_results_and_chart_come_from_the_code() -> None:
+def test_published_results_come_from_the_code() -> None:
     recording = scripted_recording()
     assert _block("bench-scripted") == report.markdown(recording)
-    svg = (ROOT / "docs" / "assets" / "bench-scripted.svg").read_text(encoding="utf-8")
-    assert svg == report.chart(recording)
-    ElementTree.fromstring(svg)
     benchmark = (ROOT / "docs" / "benchmark.md").read_text(encoding="utf-8")
     assert report.details(recording) in benchmark
 
