@@ -171,6 +171,20 @@ def test_a_crash_keeps_the_cost_and_runs_the_unfinished_trial_again(
     assert main(["verify", str(path)]) == 0
 
 
+def test_a_run_that_cannot_start_leaves_no_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The SDK raises like this when there is no API key.
+    def no_key(**_: Any) -> AstraModel:
+        raise RuntimeError("no key")
+
+    monkeypatch.setattr("receipts.tasks.__main__.AstraModel", no_key)
+    path = tmp_path / "live.jsonl"
+    with pytest.raises(RuntimeError, match="no key"):
+        main(_argv(path))
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("change", [["--reps", "2"], ["--effort", "low"]])
 def test_a_run_does_not_mix_settings_in_one_file(
     tmp_path: Path, connect: Connect, change: list[str]
@@ -398,6 +412,16 @@ def test_a_finished_recording_fills_both_live_blocks(tmp_path: Path) -> None:
     for page, render in ((pages[0], report.markdown), (pages[1], report.summary)):
         body = f"<!-- tasks-live:start -->\n{render(recording)}<!-- tasks-live:end -->"
         assert page.read_text() == f"a\n{body}\nb\n"
+
+
+def test_a_recording_with_no_finished_trials_is_not_published(tmp_path: Path) -> None:
+    recording = _recorded()
+    recording.trials.clear()
+    page = tmp_path / "tasks.md"
+    page.write_text("<!-- tasks-live:start -->\nold\n<!-- tasks-live:end -->\n")
+    path = _write(tmp_path / "empty.jsonl", recording)
+    assert main(["report", str(path), "--docs", str(page)]) == 1
+    assert "old" in page.read_text()
 
 
 @pytest.mark.parametrize(

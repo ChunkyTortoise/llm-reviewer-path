@@ -54,15 +54,16 @@ def run(args: argparse.Namespace) -> int:
     path = Path(args.out)
     started = datetime.now(timezone.utc).date().isoformat()
     header = rec.make_header(effort=args.effort, reps=args.reps, started=started)
-    recording = open_or_create(path, rec.Recording, header)
+    # Before the file is made: without an API key this raises, and no recording should start.
     model = AstraModel(
         max_usd=args.max_usd,
         effort=args.effort,
-        spent_usd=recording.spent_usd,
         on_usage=lambda usage: append(path, {"billed": usage}),
         instructions=INSTRUCTIONS,
         tools=TOOLS,
     )
+    recording = open_or_create(path, rec.Recording, header)
+    model.spent_usd = recording.spent_usd
     tasks = {task.id: task for task in TASKS}
     remaining = recording.missing()
     for number, (rep, task_id) in enumerate(remaining, 1):
@@ -104,6 +105,9 @@ def write_report(args: argparse.Namespace) -> int:
     problems = rec.verify(recording)
     if problems:
         print(f"refusing to report: {len(problems)} problems, first: {problems[0]}")
+        return 1
+    if not recording.trials:
+        print("refusing to report: no trial has finished")
         return 1
     if args.docs:
         replace_block(Path(args.docs), "tasks-live", live.markdown(recording))
