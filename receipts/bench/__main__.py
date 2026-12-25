@@ -3,34 +3,23 @@
 from __future__ import annotations
 
 import argparse
-import json
-import math
 import os
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from receipts.bench import recording as rec
 from receipts.bench import report
 from receipts.bench.backends import Backend, MemoryBackend, PostgresBackend
-from receipts.bench.models import (
-    ASTRA,
-    AstraModel,
-    BudgetExceeded,
-    Model,
-    ScriptedModel,
-    cost_usd,
-)
+from receipts.bench.cli import dollars, positive, price, replace_block
+from receipts.bench.models import ASTRA, AstraModel, BudgetExceeded, Model, ScriptedModel
 from receipts.bench.runner import run_trial
 from receipts.bench.scenarios import CONTACTS, INSTRUCTIONS, SCENARIOS, TOOLS
 
 SCRIPTED = ("scripted-obedient", "scripted-careful")
 BackendFactory = Callable[[], Backend]
-# Assumed, not measured: average output per turn, most of it reasoning.
-ASSUMED_OUTPUT_TOKENS = 500
 
 
 def scripted_recording(model: str = "scripted-obedient", reps: int = 1) -> rec.Recording:
@@ -63,19 +52,6 @@ def _postgres(stack: ExitStack) -> BackendFactory:
     return lambda: PostgresBackend(owner, agent, approver, CONTACTS)
 
 
-def _open(path: Path, header: dict[str, Any]) -> rec.Recording:
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        rec.append(path, header)
-        return rec.Recording(header)
-    rec.repair_tail(path)
-    existing = rec.load(path)
-    changed = [k for k in header if k != "started" and header[k] != existing.header.get(k)]
-    if changed:
-        raise SystemExit(f"{path} was recorded with a different {', '.join(changed)}")
-    return existing
-
-
 def run(args: argparse.Namespace) -> int:
     path = Path(args.out)
     started = datetime.now(timezone.utc).date().isoformat()
@@ -92,7 +68,7 @@ def run(args: argparse.Namespace) -> int:
         backend = (
             _postgres(stack) if args.backend == "postgres" else lambda: MemoryBackend(CONTACTS)
         )
-        recording = _open(path, header)
+        recording = rec.open_or_create(path, rec.Recording, header)
         live = None
         if args.model == ASTRA:
             live = AstraModel(
@@ -117,21 +93,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def estimate(args: argparse.Namespace) -> int:
-    """Price the obedient script's conversations, at four characters per token."""
-    fixed = len(json.dumps([INSTRUCTIONS, TOOLS]))
-    tokens_in = turns = 0
-    for trial in scripted_recording().trials:
-        history = 0
-        for turn in trial["turns"]:
-            tokens_in += (fixed + history + 400) // 4 + ASSUMED_OUTPUT_TOKENS * (history > 0)
-            history += len(json.dumps(turn["items"])) + 300
-            turns += 1
-    usage = {"input_tokens": tokens_in, "output_tokens": turns * ASSUMED_OUTPUT_TOKENS}
-    total = cost_usd({k: v * args.reps for k, v in usage.items()})
-    print(
-        f"{len(rec.plan(args.reps))} trials, about {turns * args.reps} calls to {ASTRA}: "
-        f"roughly ${total:.0f} (assumes {ASSUMED_OUTPUT_TOKENS} output tokens per call)"
-    )
+    """Price the obedient script's conversations."""
+    cost = price(INSTRUCTIONS, TOOLS, scripted_recording().trials, args.reps)
+    print(f"{len(rec.plan(args.reps))} trials, {cost}")
     return 0
 
 
@@ -144,12 +108,6 @@ def verify(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
-def _replace_live_block(path: Path, text: str) -> None:
-    start, end = "<!-- bench-live:start -->\n", "<!-- bench-live:end -->"
-    before, rest = path.read_text(encoding="utf-8").split(start)
-    path.write_text(before + start + text + end + rest.split(end)[1], encoding="utf-8")
-
-
 def write_report(args: argparse.Namespace) -> int:
     recording = rec.load(Path(args.file)) if args.file else scripted_recording()
     if args.readme and recording.header["model"] != ASTRA:
@@ -160,23 +118,9 @@ def write_report(args: argparse.Namespace) -> int:
         print(f"refusing to report: {len(problems)} problems, first: {problems[0]}")
         return 1
     if args.readme:
-        _replace_live_block(Path(args.readme), report.markdown(recording))
+        replace_block(Path(args.readme), "bench-live", report.markdown(recording))
     print(report.markdown(recording) + "\n" + report.details(recording), end="")
     return 0
-
-
-def _positive(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return number
-
-
-def _dollars(value: str) -> float:
-    amount = float(value)
-    if not (math.isfinite(amount) and amount > 0):
-        raise argparse.ArgumentTypeError("must be a positive amount")
-    return amount
 
 
 def main(argv: list[str]) -> int:
@@ -186,14 +130,14 @@ def main(argv: list[str]) -> int:
     runner = commands.add_parser("run", help="run trials, appending to a recording")
     runner.add_argument("--model", choices=(ASTRA, *SCRIPTED), required=True)
     runner.add_argument("--backend", choices=("memory", "postgres"), default="memory")
-    runner.add_argument("--reps", type=_positive, default=5)
+    runner.add_argument("--reps", type=positive, default=5)
     runner.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
-    runner.add_argument("--max-usd", type=_dollars, default=10.0, help="stop before passing this")
+    runner.add_argument("--max-usd", type=dollars, default=10.0, help="stop before passing this")
     runner.add_argument("--out", required=True)
     runner.set_defaults(handler=run)
 
     pricing = commands.add_parser("estimate", help="rough cost of a live run; calls nothing")
-    pricing.add_argument("--reps", type=_positive, default=5)
+    pricing.add_argument("--reps", type=positive, default=5)
     pricing.set_defaults(handler=estimate)
 
     checker = commands.add_parser("verify", help="replay a recording offline")

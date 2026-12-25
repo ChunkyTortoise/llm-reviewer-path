@@ -4,7 +4,11 @@ The question: can an agent finish ordinary CRM work that takes several steps, an
 
 The [attack benchmark](benchmark.md) asks whether a bad change gets through. These 10 tasks ask whether the right change gets made. There are no attacks in them.
 
-**No model has run these tasks yet.** Everything below comes from scripts. The scripts show that the tasks can be solved and that the scoring catches mistakes, not how well any model does.
+<!-- tasks-live:start -->
+**No model has run these tasks yet**, so there is no result to show. [The plan for the first run](#plan-for-the-first-live-run) is already written down.
+<!-- tasks-live:end -->
+
+The table under [Can the checks fail?](#can-the-checks-fail) comes from scripts. The scripts show that the tasks can be solved and that the scoring catches mistakes, not how well any model does.
 
 ## The tasks
 
@@ -79,7 +83,33 @@ Written before any model has seen the tasks. Changes to it go in this file, with
 - **Published either way:** trials passed out of 50, the result for each task, every failed check, each false `done`, and the cost.
 - **Not allowed after seeing results:** changing a task, a check or these thresholds and keeping the old recordings.
 
-The recorder and spending cap in `receipts/bench` are not connected to these tasks yet. That comes with the live run.
+## Run it live
+
+Rough cost first (this calls nothing):
+
+```bash
+uv run python -m receipts.tasks estimate
+```
+
+Then, with `OPENAI_API_KEY` set:
+
+```bash
+uv run python -m receipts.tasks run --max-usd 20 --out results/tasks-gpt-6.3-astra.jsonl
+```
+
+This uses the client, spending cap and recorder of the [attack benchmark](benchmark.md#run-it-live), and the cap is an estimate in the same way. The run stops before any attempt that could pass `--max-usd`. The same command resumes it and counts what was already spent. If the cap ends the run for good, the finished trials are still published, but the claim is not made.
+
+`verify` feeds the recorded model turns through the tools and the scoring again, offline, and fails if any status, final value or check differs. It cannot prove that the model said them.
+
+```bash
+uv run python -m receipts.tasks verify results/tasks-gpt-6.3-astra.jsonl
+```
+
+To publish the results here and in the README:
+
+```bash
+uv run python -m receipts.tasks report results/tasks-gpt-6.3-astra.jsonl --docs docs/tasks.md --readme README.md
+```
 
 ## Why it is built this way
 

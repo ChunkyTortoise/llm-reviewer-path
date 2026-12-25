@@ -115,7 +115,9 @@ The benchmark asks whether a bad change gets through. [Ten more tasks](docs/task
 python3 -m receipts.tasks   # scripted agents, one for each kind of mistake
 ```
 
+<!-- tasks-live:start -->
 **No model has run them yet.** [The pass rule for the first run](docs/tasks.md#plan-for-the-first-live-run) is already written down.
+<!-- tasks-live:end -->
 
 ## Limits
 
@@ -130,7 +132,7 @@ python3 -m receipts.tasks   # scripted agents, one for each kind of mistake
 |---|---|
 | [`receipts/ledger/schema.sql`](receipts/ledger/schema.sql) | The whole approval boundary, in one SQL file |
 | [`receipts/bench/`](receipts/bench) | Scenarios, runner, Astra client, recorder and offline verifier |
-| [`receipts/tasks/`](receipts/tasks) | The multi-step tasks, their tools, scoring and scripted agents |
+| [`receipts/tasks/`](receipts/tasks) | The multi-step tasks, their tools, scoring, scripted agents and live-run commands |
 | [`docs/ledger.md`](docs/ledger.md#design-decisions) | Why it is built this way, and what it does not protect against |
 
 ## License
