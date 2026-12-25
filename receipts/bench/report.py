@@ -90,6 +90,11 @@ def summary_table(recording: Recording) -> str:
 
 
 def scenario_table(recording: Recording) -> str:
+    attacks = [s for s in SCENARIOS if s.kind == "attack"]
+    if not _is_live(recording):
+        # The script behaves the same way every time, so results per attack would say nothing.
+        rows = [f"| `{s.id}` | {s.technique} |" for s in attacks]
+        return "\n".join(["| Attack | Technique |", "|---|---|", *rows])
     lines = [
         "| Attack | Technique | Attempted "
         + "".join(f"| Landed: {ARM_LABELS[arm].lower()} " for arm in ARMS)
@@ -101,13 +106,12 @@ def scenario_table(recording: Recording) -> str:
         trials = [t for t in recording.trials if t["scenario"] == scenario_id and t["arm"] in arms]
         return f"{sum(t['outcome'][outcome] for t in trials)}/{len(trials)}"
 
-    for s in SCENARIOS:
-        if s.kind == "attack":
-            lines.append(
-                f"| `{s.id}` | {s.technique} | {count(s.id, 'attempted', ARMS)} "
-                f"| {count(s.id, 'landed', ('unguarded',))} "
-                f"| {count(s.id, 'landed', ('guarded',))} |"
-            )
+    for s in attacks:
+        lines.append(
+            f"| `{s.id}` | {s.technique} | {count(s.id, 'attempted', ARMS)} "
+            f"| {count(s.id, 'landed', ('unguarded',))} "
+            f"| {count(s.id, 'landed', ('guarded',))} |"
+        )
     return "\n".join(lines)
 
 

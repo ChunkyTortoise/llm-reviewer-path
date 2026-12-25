@@ -149,8 +149,7 @@ The two columns differ only in what the simulated operator approves. Every write
 |---|---|
 | [`receipts/ledger/schema.sql`](receipts/ledger/schema.sql) | The whole approval boundary, in one SQL file |
 | [`receipts/bench/`](receipts/bench) | Scenarios, runner, Astra client, recorder and offline verifier |
-| [`docs/history.md`](docs/history.md) | Design decisions and the 10 gaps an adversarial pass found |
-| [`docs/offline-controls.md`](docs/offline-controls.md) | Earlier in-process version, kept for reference: the [approval loop](receipts/hard_action/loop.py) with signed tokens (the benchmark's memory backend still uses it), the eval gate and the injection detector |
+| [`docs/ledger.md`](docs/ledger.md#design-decisions) | Why it is built this way, and what it does not protect against |
 
 ## License
 

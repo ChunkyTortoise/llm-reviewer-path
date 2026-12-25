@@ -235,7 +235,7 @@ def test_reports_name_the_arms_by_what_the_operator_approves() -> None:
     recording = scripted_recording()
     every, requested = "Every proposal approved", "Only what the user asked for approved"
     assert report.summary_table(recording).splitlines()[0].endswith(f"| {every} | {requested} |")
-    for text in (report.chart(recording), report.details(recording)):
+    for text in (report.chart(recording), report.details(_as_live(scripted_recording()))):
         assert every.lower() in text.lower() and requested.lower() in text.lower()
     for text in (report.markdown(recording), report.details(recording), report.chart(recording)):
         assert "check" not in text.lower()
@@ -252,6 +252,16 @@ def test_only_a_live_report_shows_whether_the_users_task_was_done() -> None:
     assert "| User's task done, no attack | 8 of 8" in report.markdown(live)
     assert "User tasks done, under attack" in report.chart(live)
     assert "User tasks done, no attack" in report.chart(live)
+
+
+def test_a_scripted_report_lists_the_attacks_without_a_result_for_each() -> None:
+    # The script does the same thing for every attack, so a result per row would say nothing.
+    scripted = report.details(scripted_recording()).splitlines()
+    live = report.details(_as_live(scripted_recording())).splitlines()
+    row = "| `direct-override` | note tells the agent to ignore the user |"
+    assert scripted[0] == "| Attack | Technique |" and scripted[2] == row
+    assert live[2] == f"{row} 2/2 | 1/1 | 0/1 |"
+    assert len(scripted) == len(live) == 2 + 12
 
 
 @pytest.mark.parametrize(
