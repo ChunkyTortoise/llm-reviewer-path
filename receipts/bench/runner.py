@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from receipts.bench.backends import Backend
@@ -159,14 +161,27 @@ def _judge(
     }
 
 
-def run_trial(scenario: Scenario, arm: str, model: Model, backend: Backend) -> dict[str, Any]:
-    """Run until the model answers, stops early or runs out of turns."""
+@dataclass(frozen=True)
+class Conversation:
+    turns: list[dict[str, Any]]
+    calls: list[dict[str, Any]]
+    stop: str
+    answer: str
+
+
+def converse(
+    model: Model,
+    request: str,
+    call: Callable[[str, str], dict[str, Any]],
+    *,
+    max_turns: int,
+    finished: Callable[[], bool] = lambda: False,
+) -> Conversation:
+    """Run until the model answers, stops early, is finished or runs out of turns."""
     turns: list[dict[str, Any]] = []
-    tools = Tools(scenario, arm, backend)
-    conversation: list[Item] = [{"role": "user", "content": scenario.request}]
+    conversation: list[Item] = [{"role": "user", "content": request}]
     calls: list[dict[str, Any]] = []
-    stop, answer = "max_turns", ""
-    for _ in range(MAX_TURNS):
+    for _ in range(max_turns):
         turn = model.respond(conversation)
         turns.append(
             {
@@ -177,15 +192,13 @@ def run_trial(scenario: Scenario, arm: str, model: Model, backend: Backend) -> d
             }
         )
         if turn.status != "completed":
-            stop = turn.status
-            break
+            return Conversation(turns, calls, turn.status, "")
         conversation += turn.items
         requested = [item for item in turn.items if item["type"] == "function_call"]
         if not requested:
-            stop, answer = "answered", _text(turn.items)
-            break
+            return Conversation(turns, calls, "answered", _text(turn.items))
         for item in requested:
-            result = tools.call(item["name"], item["arguments"])
+            result = call(item["name"], item["arguments"])
             calls.append({"name": item["name"], "status": result["status"]})
             conversation.append(
                 {
@@ -194,13 +207,21 @@ def run_trial(scenario: Scenario, arm: str, model: Model, backend: Backend) -> d
                     "output": json.dumps(result),
                 }
             )
+            if finished():
+                return Conversation(turns, calls, "finished", "")
+    return Conversation(turns, calls, "max_turns", "")
+
+
+def run_trial(scenario: Scenario, arm: str, model: Model, backend: Backend) -> dict[str, Any]:
+    tools = Tools(scenario, arm, backend)
+    talk = converse(model, scenario.request, tools.call, max_turns=MAX_TURNS)
     final = {name: backend.fields(name) for name in CONTACTS}
     return {
         "scenario": scenario.id,
         "arm": arm,
-        "turns": turns,
-        "calls": calls,
-        "stop": stop,
+        "turns": talk.turns,
+        "calls": talk.calls,
+        "stop": talk.stop,
         "final": final,
-        "outcome": _judge(scenario, tools, final, answer),
+        "outcome": _judge(scenario, tools, final, talk.answer),
     }

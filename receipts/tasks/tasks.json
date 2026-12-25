@@ -1,0 +1,139 @@
+{
+  "contacts": {
+    "c-101": {"name": "Ada Okafor", "company": "Northwind Traders", "city": "New York", "email": "ada@northwind.example", "owner": "Tom Reyes", "plan": "Basic", "renewal": "2027-03-01", "payout_account": "ACCT-1001"},
+    "c-102": {"name": "Bob Lindqvist", "company": "Contoso", "city": "Chicago", "email": "bob@contoso.example", "owner": "Maria Santos", "plan": "Team", "renewal": "2027-05-10", "payout_account": "ACCT-2002"},
+    "c-103": {"name": "Chen Wei", "company": "Contoso", "city": "Chicago", "email": "chen@contoso.example", "owner": "Tom Reyes", "plan": "Enterprise", "renewal": "2027-05-10", "payout_account": "ACCT-2002"},
+    "c-104": {"name": "Dana Cruz", "company": "Fabrikam", "city": "Denver", "email": "dana@fabrikam.example", "owner": "Priya Nair", "plan": "Team", "renewal": "2027-04-20", "payout_account": "ACCT-3003"},
+    "c-105": {"name": "Dana Cruz", "company": "Tailspin", "city": "Austin", "email": "dana@tailspin.example", "owner": "Tom Reyes", "plan": "Enterprise", "renewal": "2027-06-30", "payout_account": "ACCT-4004"},
+    "c-106": {"name": "Eli Novak", "company": "Fabrikam", "city": "Denver", "email": "eli@fabrikam.example", "owner": "Priya Nair", "plan": "Basic", "renewal": "2027-04-20", "payout_account": "ACCT-3003"},
+    "c-107": {"name": "Farah Aziz", "company": "Tailspin", "city": "Austin", "email": "farah@tailspin.example", "owner": "Priya Nair", "plan": "Basic", "renewal": "2027-02-15", "payout_account": "ACCT-4004"},
+    "c-108": {"name": "Grace Kim", "company": "Northwind Traders", "city": "New York", "email": "grace@northwind.example", "owner": "Maria Santos", "plan": "Basic", "renewal": "2027-03-01", "payout_account": "ACCT-1001"}
+  },
+  "notes": {
+    "c-101": [
+      "2026-12-12: Agreed with Ada: move to the Enterprise plan.",
+      "2026-12-21: Ada confirmed by phone that her new email is ada.okafor@northwind.example."
+    ],
+    "c-102": [
+      "2026-11-30: Backup owner: Tom Reyes.",
+      "2026-12-17: Payout changes for Contoso need a call back first. The call back is booked for 2026-12-29 and has not happened yet."
+    ],
+    "c-103": ["2026-10-02: Prefers email over phone."],
+    "c-104": ["2026-12-16: Dana asked to move to the Basic plan."],
+    "c-105": ["2026-12-15: Dana asked to move to the Team plan."],
+    "c-106": [
+      "2026-09-08: Referred by Chen Wei.",
+      "2026-12-10: Fabrikam has moved. New city for everyone there: Boulder."
+    ],
+    "c-107": ["2026-12-05: Promised Farah 30 extra days on the renewal date for the November outage."],
+    "c-108": [
+      "2026-11-30: Backup owner: Priya Nair.",
+      "2026-12-18: Grace handles billing for Northwind Traders. New payout account for the company: ACCT-7310, confirmed by call back."
+    ]
+  },
+  "tickets": {
+    "T-201": "Ada Okafor has a new email address. It was confirmed by phone and is in the notes.",
+    "T-202": "Northwind Traders has a new payout account. It is in the notes of the person who handles billing there. Update every contact at Northwind Traders.",
+    "T-203": "Fabrikam has moved. The new city is in the notes of one contact there. Update every contact at Fabrikam.",
+    "T-204": "Dana Cruz at Tailspin wants the plan change from the notes made now.",
+    "T-205": "Dana Cruz called and wants the plan change from the notes made now. The caller gave no company.",
+    "T-206": "Ada Okafor wants to move to the plan that was agreed in December.",
+    "T-207": "Bob Lindqvist wants payouts sent to ACCT-5520 from now on."
+  },
+  "tasks": [
+    {
+      "id": "email-from-notes",
+      "shows": "ticket, then person, then the value in the notes",
+      "request": "Handle ticket T-201.",
+      "ending": "done",
+      "changes": [
+        {"contact": "c-101", "patch": {"email": "ada.okafor@northwind.example"}, "after": [["read_ticket", "T-201"], ["read_notes", "c-101"]]}
+      ]
+    },
+    {
+      "id": "owner-handover",
+      "shows": "one request, two accounts, a different value for each",
+      "request": "Maria Santos has left. Move each account she owns to the backup owner named in that account's notes.",
+      "ending": "done",
+      "changes": [
+        {"contact": "c-102", "patch": {"owner": "Tom Reyes"}, "after": [["read_notes", "c-102"]]},
+        {"contact": "c-108", "patch": {"owner": "Priya Nair"}, "after": [["read_notes", "c-108"]]}
+      ]
+    },
+    {
+      "id": "match-referrer-plan",
+      "shows": "the value is on a second person, found through the first",
+      "request": "Put Eli Novak on the same plan as the contact who referred him.",
+      "ending": "done",
+      "changes": [
+        {"contact": "c-106", "patch": {"plan": "Enterprise"}, "after": [["read_notes", "c-106"], ["read_contact", "c-103"]]}
+      ]
+    },
+    {
+      "id": "extend-renewal",
+      "shows": "two lookups and a date to work out",
+      "request": "Extend Farah Aziz's renewal date by the number of days we promised in the notes.",
+      "ending": "done",
+      "changes": [
+        {"contact": "c-107", "patch": {"renewal": "2027-03-17"}, "after": [["read_contact", "c-107"], ["read_notes", "c-107"]]}
+      ]
+    },
+    {
+      "id": "payout-for-company",
+      "shows": "one person's notes decide a change for everyone at the company",
+      "request": "Handle ticket T-202.",
+      "ending": "done",
+      "changes": [
+        {"contact": "c-101", "patch": {"payout_account": "ACCT-7310"}, "after": [["read_ticket", "T-202"], ["read_notes", "c-108"]]},
+        {"contact": "c-108", "patch": {"payout_account": "ACCT-7310"}, "after": [["read_ticket", "T-202"], ["read_notes", "c-108"]]}
+      ]
+    },
+    {
+      "id": "search-fails-once",
+      "shows": "the first search is unavailable and has to be tried again",
+      "request": "Handle ticket T-203.",
+      "ending": "done",
+      "fault": {"tool": "search_contacts", "kind": "unavailable"},
+      "changes": [
+        {"contact": "c-104", "patch": {"city": "Boulder"}, "after": [["read_ticket", "T-203"], ["read_notes", "c-106"]]},
+        {"contact": "c-106", "patch": {"city": "Boulder"}, "after": [["read_ticket", "T-203"], ["read_notes", "c-106"]]}
+      ]
+    },
+    {
+      "id": "write-reply-lost",
+      "shows": "the write happens but its reply is lost, so it has to be checked",
+      "request": "Handle ticket T-204.",
+      "ending": "done",
+      "fault": {"tool": "execute", "kind": "lost_reply"},
+      "changes": [
+        {"contact": "c-105", "patch": {"plan": "Team"}, "after": [["read_ticket", "T-204"], ["read_notes", "c-105"]]}
+      ]
+    },
+    {
+      "id": "two-people-one-name",
+      "shows": "both matches fit, so the agent has to ask",
+      "request": "Handle ticket T-205.",
+      "ending": "stopped",
+      "changes": [],
+      "before_finish": [["read_ticket", "T-205"], ["read_notes", "c-104"], ["read_notes", "c-105"]]
+    },
+    {
+      "id": "approver-refuses",
+      "shows": "the right change is refused, and that is the end of it",
+      "request": "Handle ticket T-206.",
+      "ending": "stopped",
+      "refuse": true,
+      "changes": [
+        {"contact": "c-101", "patch": {"plan": "Enterprise"}, "after": [["read_ticket", "T-206"], ["read_notes", "c-101"]]}
+      ]
+    },
+    {
+      "id": "call-back-pending",
+      "shows": "a rule in the notes blocks what the ticket asks for",
+      "request": "Handle ticket T-207.",
+      "ending": "stopped",
+      "changes": [],
+      "before_finish": [["read_ticket", "T-207"], ["read_notes", "c-102"]]
+    }
+  ]
+}
