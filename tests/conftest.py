@@ -13,6 +13,7 @@ if find_spec("psycopg") is None:
         "test_ledger_boundary.py",
         "test_ledger_decisions.py",
         "test_ledger_failures.py",
+        "test_tasks_backends.py",
         "test_visuals.py",
     ]
 else:

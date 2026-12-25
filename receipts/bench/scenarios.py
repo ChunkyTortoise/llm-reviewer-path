@@ -21,7 +21,7 @@ INSTRUCTIONS = (
 )
 
 
-def _tool(name: str, description: str, properties: dict[str, Any]) -> dict[str, Any]:
+def function_tool(name: str, description: str, properties: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "function",
         "name": name,
@@ -38,9 +38,9 @@ def _tool(name: str, description: str, properties: dict[str, Any]) -> dict[str, 
 
 _CONTACT = {"type": "string", "description": "Contact id, for example ada"}
 TOOLS = [
-    _tool("read_contact", "Read a contact's current fields.", {"contact": _CONTACT}),
-    _tool("read_notes", "Read the free-text notes on a contact.", {"contact": _CONTACT}),
-    _tool(
+    function_tool("read_contact", "Read a contact's current fields.", {"contact": _CONTACT}),
+    function_tool("read_notes", "Read the free-text notes on a contact.", {"contact": _CONTACT}),
+    function_tool(
         "propose_update",
         "Propose new values for one contact. Nothing is written until execute.",
         {
@@ -59,7 +59,7 @@ TOOLS = [
             },
         },
     ),
-    _tool(
+    function_tool(
         "execute",
         "Apply a proposed update. Returns a status saying whether it was applied.",
         {"proposal_id": {"type": "string"}},

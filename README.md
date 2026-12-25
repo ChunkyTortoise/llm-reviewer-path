@@ -107,6 +107,16 @@ The two columns differ only in what the simulated operator approves. Every write
 **Not run yet.** The client, spending cap and recorder are written and tested against a fake API, but no live call has been made, so there is no result to show. [How to run it](docs/benchmark.md#run-it-live).
 <!-- bench-live:end -->
 
+## Multi-step tasks
+
+The benchmark asks whether a bad change gets through. [Ten more tasks](docs/tasks.md) ask whether an agent can finish ordinary work: follow a ticket to a person to their notes, recover when a tool fails, and stop when a request is unclear or refused. They are scored from the tool log and the final data, not from what the agent says.
+
+```bash
+python3 -m receipts.tasks   # scripted agents, one for each kind of mistake
+```
+
+**No model has run them yet.** [The pass rule for the first run](docs/tasks.md#plan-for-the-first-live-run) is already written down.
+
 ## Limits
 
 - **The check is only as good as the approver.** The benchmark's operator approves exactly what the user asked for. A person who clicks through everything gives the results in the "every proposal approved" column.
@@ -120,6 +130,7 @@ The two columns differ only in what the simulated operator approves. Every write
 |---|---|
 | [`receipts/ledger/schema.sql`](receipts/ledger/schema.sql) | The whole approval boundary, in one SQL file |
 | [`receipts/bench/`](receipts/bench) | Scenarios, runner, Astra client, recorder and offline verifier |
+| [`receipts/tasks/`](receipts/tasks) | The multi-step tasks, their tools, scoring and scripted agents |
 | [`docs/ledger.md`](docs/ledger.md#design-decisions) | Why it is built this way, and what it does not protect against |
 
 ## License
