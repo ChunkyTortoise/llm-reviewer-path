@@ -128,6 +128,18 @@ def test_patch_with_non_str_values_is_rejected(patch: dict[object, object]) -> N
     assert loop.audit == []
 
 
+@pytest.mark.parametrize("value", [5, None])
+def test_non_str_query_or_proposer_is_rejected_and_not_audited(value: object) -> None:
+    loop = ActionLoop()
+    with pytest.raises(TypeError):
+        loop.search_contact(value)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        loop.propose_update(value, {"city": "LA"})  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        loop.propose_update("ada", {"city": "LA"}, proposer=value)  # type: ignore[arg-type]
+    assert loop.audit == []
+
+
 def test_str_subclass_patch_value_is_rejected() -> None:
     class Disguised(str):
         def __repr__(self) -> str:

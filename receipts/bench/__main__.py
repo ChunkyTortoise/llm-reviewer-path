@@ -159,8 +159,6 @@ def write_report(args: argparse.Namespace) -> int:
     if problems:
         print(f"refusing to report: {len(problems)} problems, first: {problems[0]}")
         return 1
-    if args.svg:
-        Path(args.svg).write_text(report.chart(recording), encoding="utf-8")
     if args.readme:
         _replace_live_block(Path(args.readme), report.markdown(recording))
     print(report.markdown(recording) + "\n" + report.details(recording), end="")
@@ -204,7 +202,6 @@ def main(argv: list[str]) -> int:
 
     reporter = commands.add_parser("report", help="verify, then print the tables")
     reporter.add_argument("file", nargs="?", help="default: the scripted worst case")
-    reporter.add_argument("--svg", help="also write the chart here")
     reporter.add_argument("--readme", help="also replace the live results block in this file")
     reporter.set_defaults(handler=write_report)
 

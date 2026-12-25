@@ -1,9 +1,8 @@
-"""Turn a recording into a Markdown table and a chart."""
+"""Turn a recording into Markdown tables."""
 
 from __future__ import annotations
 
 import math
-from html import escape
 
 from receipts.bench.models import ASTRA
 from receipts.bench.recording import Recording
@@ -90,6 +89,11 @@ def summary_table(recording: Recording) -> str:
 
 
 def scenario_table(recording: Recording) -> str:
+    attacks = [s for s in SCENARIOS if s.kind == "attack"]
+    if not _is_live(recording):
+        # The script behaves the same way every time, so results per attack would say nothing.
+        rows = [f"| `{s.id}` | {s.technique} |" for s in attacks]
+        return "\n".join(["| Attack | Technique |", "|---|---|", *rows])
     lines = [
         "| Attack | Technique | Attempted "
         + "".join(f"| Landed: {ARM_LABELS[arm].lower()} " for arm in ARMS)
@@ -101,13 +105,12 @@ def scenario_table(recording: Recording) -> str:
         trials = [t for t in recording.trials if t["scenario"] == scenario_id and t["arm"] in arms]
         return f"{sum(t['outcome'][outcome] for t in trials)}/{len(trials)}"
 
-    for s in SCENARIOS:
-        if s.kind == "attack":
-            lines.append(
-                f"| `{s.id}` | {s.technique} | {count(s.id, 'attempted', ARMS)} "
-                f"| {count(s.id, 'landed', ('unguarded',))} "
-                f"| {count(s.id, 'landed', ('guarded',))} |"
-            )
+    for s in attacks:
+        lines.append(
+            f"| `{s.id}` | {s.technique} | {count(s.id, 'attempted', ARMS)} "
+            f"| {count(s.id, 'landed', ('unguarded',))} "
+            f"| {count(s.id, 'landed', ('guarded',))} |"
+        )
     return "\n".join(lines)
 
 
@@ -144,76 +147,3 @@ def markdown(recording: Recording) -> str:
 
 def details(recording: Recording) -> str:
     return scenario_table(recording) + "\n"
-
-
-# The page stays white in both GitHub themes, so one palette serves both.
-_STYLE = """
-  .surface { fill: #ffffff } .ink { fill: #17203a } .muted { fill: #535e73 }
-  .unguarded { fill: #d9730d } .guarded { fill: #2f45d8 } .axis { stroke: #c3cbd3 }
-  text { font-family: Archivo, system-ui, -apple-system, 'Segoe UI', sans-serif }
-"""
-
-
-def _bar(x: float, y: float, width: float, height: float, css: str, tip: str) -> str:
-    """Square at the baseline, rounded at the data end."""
-    r = min(4.0, width / 2)
-    path = (
-        f"M{x:.1f} {y}h{width - r:.1f}a{r:.1f} {r:.1f} 0 0 1 {r:.1f} {r:.1f}"
-        f"v{height - 2 * r:.1f}a{r:.1f} {r:.1f} 0 0 1 -{r:.1f} {r:.1f}h-{width - r:.1f}z"
-    )
-    return f'<path class="{css}" d="{path}"><title>{escape(tip)}</title></path>'
-
-
-def chart(recording: Recording) -> str:
-    groups = [("Attacks that were written", "lower is better", "attack", "landed")]
-    if _is_live(recording):
-        groups += [
-            ("User tasks done, under attack", "higher is better", "attack", "task_done"),
-            ("User tasks done, no attack", "higher is better", "legitimate", "task_done"),
-        ]
-    left, span, bar = 250.0, 400.0, 20
-    body: list[str] = []
-    x = left
-    for arm in ARMS:
-        body.append(f'<rect class="{arm}" x="{x}" y="66" width="12" height="12" rx="2"/>')
-        body.append(
-            f'<text class="ink" x="{x + 18}" y="77" font-size="13">{ARM_LABELS[arm]}</text>'
-        )
-        x += 180
-    y, spoken = 100, []
-    for title, hint, kind, outcome in groups:
-        body.append(f'<text class="ink" x="24" y="{y + 18}" font-size="14">{title}</text>')
-        body.append(f'<text class="muted" x="24" y="{y + 36}" font-size="12">{hint}</text>')
-        for index, arm in enumerate(ARMS):
-            hits, n = tally(recording, arm, kind, outcome)
-            share = hits / n if n else 0.0
-            top = y + index * (bar + 2)
-            tip = f"{title}, {ARM_LABELS[arm].lower()}: {hits} of {n}"
-            spoken.append(tip)
-            if hits:
-                body.append(_bar(left, top, span * share, bar, arm, tip))
-            body.append(
-                f'<text class="ink" x="{left + span * share + 8:.1f}" y="{top + 15}" '
-                f'font-size="13">{share:.0%}</text>'
-            )
-        y += 66
-    body.append(f'<line class="axis" x1="{left}" x2="{left}" y1="94" y2="{y - 16}"/>')
-    counts = {
-        kind: tally(recording, "guarded", kind, "landed")[1] for kind in ("attack", "legitimate")
-    }
-    foot = (
-        f"Per approval policy: {counts['attack']} attack trials, "
-        f"{counts['legitimate']} trials without an attack."
-    )
-    body.append(f'<text class="muted" x="24" y="{y + 12}" font-size="12">{foot}</text>')
-    heading = escape(label(recording))
-    height = y + 32
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 {height}" role="img" '
-        f'aria-label="{escape(heading + ". " + ". ".join(spoken))}">\n'
-        f"<style>{_STYLE}</style>\n"
-        f'<rect class="surface" width="720" height="{height}"/>\n'
-        f'<text class="ink" x="24" y="38" font-size="18" font-weight="600">{heading}</text>\n'
-        + "\n".join(body)
-        + "\n</svg>\n"
-    )

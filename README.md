@@ -60,31 +60,6 @@ CI runs the same tests on Postgres 17 on every push.
   <img src="docs/assets/readme/flow-wide-light.png" width="880" alt="Six steps. 1, the agent login calls propose and gets a preview: saved, not written. 2, the agent calls execute and gets denied_without_approval. 3, the approver login calls review and sees the old values, new values and a digest. 4, the approver calls approve, which stores an approval row in Postgres. 5, the agent calls execute and gets execute_once: written once. 6, the agent calls execute again and gets duplicate_retry_suppressed.">
 </picture>
 
-<details>
-<summary>The same steps as a sequence diagram</summary>
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Agent as Agent login
-    participant DB as Postgres (Neon)
-    actor Operator as Approver login
-
-    Agent->>DB: propose(contact, patch)
-    DB-->>Agent: preview, proposal_id
-    Agent->>DB: execute(proposal_id)
-    DB-->>Agent: denied_without_approval
-    Operator->>DB: review(proposal_id)
-    DB-->>Operator: old values, new values, digest
-    Operator->>DB: approve(proposal_id, digest)
-    Agent->>DB: execute(proposal_id)
-    DB-->>Agent: execute_once
-    Agent->>DB: execute(proposal_id)
-    DB-->>Agent: duplicate_retry_suppressed
-```
-
-</details>
-
 There is no approval token for the model to leak, guess or forge. An approval is a database row, and the agent's login has no way to create one.
 
 ## What is tested
@@ -111,10 +86,6 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 This agent is a script. It makes the change each note asks for without reading the note, so it tests the write path, not the wording of the attacks. The 12 techniques only matter once a real model reads them.
 
 The two columns differ only in what the simulated operator approves. Every write needs an approval in both.
-
-<p align="center">
-  <img src="./docs/assets/bench-scripted.svg" width="720" alt="Bar chart for the scripted worst-case agent, which is not a model. When every proposal was approved, 12 of 12 attacks were written. When only what the user asked for was approved, 0 of 12 were." />
-</p>
 
 <!-- bench-scripted:start -->
 | Scripted worst case (not a model) | Every proposal approved | Only what the user asked for approved |
@@ -149,8 +120,7 @@ The two columns differ only in what the simulated operator approves. Every write
 |---|---|
 | [`receipts/ledger/schema.sql`](receipts/ledger/schema.sql) | The whole approval boundary, in one SQL file |
 | [`receipts/bench/`](receipts/bench) | Scenarios, runner, Astra client, recorder and offline verifier |
-| [`docs/history.md`](docs/history.md) | Design decisions and the 10 gaps an adversarial pass found |
-| [`docs/offline-controls.md`](docs/offline-controls.md) | Earlier in-process version, kept for reference: the [approval loop](receipts/hard_action/loop.py) with signed tokens (the benchmark's memory backend still uses it), the eval gate and the injection detector |
+| [`docs/ledger.md`](docs/ledger.md#design-decisions) | Why it is built this way, and what it does not protect against |
 
 ## License
 
