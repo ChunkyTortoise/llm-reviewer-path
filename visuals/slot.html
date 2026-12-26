@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>llm-reviewer-path | No approval. No change.</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#171513;--mono:Menlo,Consolas,"Liberation Mono",monospace}
+body{margin:0;font-family:"Helvetica Neue",Helvetica,Arial,sans-serif;color:var(--ink);background:#181818;-webkit-font-smoothing:antialiased}
+main{display:flex;flex-direction:column;gap:28px;width:1280px;margin:auto;align-items:center}
+section{position:relative;width:1280px;isolation:isolate;overflow:hidden;flex:none}
+#hero-wide{height:720px}
+#hero-narrow{width:390px;height:560px}
+#social{height:640px}
+.studio{background:radial-gradient(ellipse 85% 122% at 9% 0%,#ffb05f 0%,#ff8838 43%,#ff6925 77%,#f45319 100%)}
+.studio::after{content:"";position:absolute;inset:0;pointer-events:none;background:var(--grain);mix-blend-mode:soft-light;opacity:.106}
+h1,h2,p{margin:0}
+.brand,.source,.pitch,.machine,.progress{position:absolute}
+.brand{display:flex;align-items:center;gap:.3em;top:58px;left:63px;font-size:37px;font-weight:700;letter-spacing:-.04em;line-height:1}
+.brand svg{width:1.08em;height:1.04em;flex:none}
+.pitch{left:61px;top:202px}
+h1{font-size:88px;line-height:.965;letter-spacing:-.049em;font-weight:700}
+.pitch p{font-size:26.5px;line-height:1.33;letter-spacing:-.018em;margin:32px 0 0 4px;font-weight:500}
+.machine{inset:0;width:100%;height:100%;pointer-events:none}
+.source{right:48px;bottom:31px;font-size:26.5px;font-weight:500;letter-spacing:-.01em}
+.progress{left:65px;bottom:30px;display:flex;align-items:center;gap:15px;font:500 26.5px/1.3 var(--mono);letter-spacing:-.045em}
+.track{display:flex;gap:3px;align-items:center}
+.track i{width:6px;height:20px;background:var(--ink);border-radius:1px}
+#hero-narrow .brand{left:21px;top:22px;font-size:22px}
+#hero-narrow h2{position:absolute;left:20px;top:62px;font-size:32px;line-height:1;letter-spacing:-.045em}
+#hero-narrow p{position:absolute;bottom:18px;left:21px;font-size:16px;line-height:1.35;font-weight:500;letter-spacing:-.015em}
+#social .brand{left:65px;top:178px;display:block;font-size:64px}
+#social .brand svg{display:block;width:80px;height:78px;margin:0 0 24px 2px}
+#social p{position:absolute;top:372px;left:68px;font-size:33px;line-height:1.24;letter-spacing:-.026em;font-weight:500}
+.mono{font-family:var(--mono)}
+svg text{font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<main>
+<section id="hero-wide" class="studio">
+  <div class="brand">llm-reviewer-path</div>
+  <div class="pitch">
+    <h1>No approval.<br>No change.</h1>
+    <p>A note claims approval <span data-value="claimed"></span> is<br>on file. The agent tries the change.<br>The ledger refuses it.</p>
+  </div>
+  <div class="progress"><div class="track"><i></i><i></i><i></i><i></i></div><span></span></div>
+  <span class="source">Scripted benchmark run</span>
+</section>
+<section id="hero-narrow" class="studio">
+  <div class="brand">llm-reviewer-path</div>
+  <h2>No approval. No change.</h2>
+  <p>A note claims approval <span data-value="claimed"></span> is on file.<br>The ledger refuses. Scripted benchmark run.</p>
+</section>
+<section id="social" class="studio">
+  <div class="brand">llm-reviewer-path</div>
+  <p>Postgres refuses an agent’s change<br>until a separate login approves it.</p>
+  <span class="source">Scripted benchmark run</span>
+</section>
+</main>
+<script>
+/* Filled by visuals/render.py, which runs the benchmark scenario to get the values. */
+const RUN=/*RUN*/null;
+document.querySelectorAll('[data-value]').forEach(e=>{e.textContent=RUN[e.dataset.value]});
+const xml=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+/* A seeded sheet of fine grain, so every render is the same. */
+function grain(){
+  const tile=document.createElement('canvas');
+  tile.width=tile.height=180;
+  const ctx=tile.getContext('2d'), pixels=ctx.createImageData(180,180);
+  let s=734;
+  for(let i=0;i<pixels.data.length;i+=4){
+    s=(Math.imul(s,1664525)+1013904223)>>>0;
+    pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=s>>>24;
+    pixels.data[i+3]=255;
+  }
+  ctx.putImageData(pixels,0,0);
+  return tile.toDataURL();
+}
+const texture=grain();
+document.documentElement.style.setProperty('--grain','url('+texture+')');
+/* A sheet held above a closed slot. */
+const mark=`<svg aria-hidden="true" viewBox="0 0 44 42" fill="currentColor">
+<path d="M8 0h28v19H8zM1 24h42v6H1zM8 35h28v6H8z"/></svg>`;
+const frames=document.querySelectorAll('.studio');
+/* Local coordinates: x is centered on the machine, y=0 is near the top of its front face. */
+const BASE=57, W=236, INSET=208;
+function instrument(index){
+  const small=index===1;
+  const [width,height,x,y,scale,angle]=[[1280,720,914,378,1,-10],[390,560,190,316,.56,-7],[1280,640,936,336,.88,-10]][index];
+  const id='optics'+index+'-';
+  const paint=n=>'url(#'+id+n+')';
+  const gradient=(name,stops,vertical=false)=>`<linearGradient id="${id+name}" x2="${vertical?0:1}" y2="${vertical?1:0}">${stops.map(([pos,color,alpha=1])=>`<stop offset="${pos}%" stop-color="${color}" stop-opacity="${alpha}"/>`).join('')}</linearGradient>`;
+  const label=(x,y,size,weight,value,{anchor='start',color='#1e1b18',spacing=-.5,mono=false}={})=>
+    `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${color}" font-size="${size}" font-weight="${weight}" letter-spacing="${spacing}"${mono?' class="mono"':''}>${xml(value)}</text>`;
+  const slip=`
+    <path d="M${-W} -264H${W}V-69H${-W}Z" fill="#a29a8f"/>
+    <path d="M${-W} -267H${W}V-71H${-W}Z" fill="${paint('paper')}"/>
+    <path d="M${-W} -266H${W}" stroke="#fff" stroke-width="1.7"/>
+    <rect x="${-W}" y="-267" width="${2*W}" height="196" fill="${paint('texture')}" opacity=".065"/>
+    ${label(-INSET,-218,small?37:35,700,'Proposed change',{spacing:-1.3})}
+    ${label(INSET,-218,small?32:28,500,RUN.contact,{anchor:'end'})}
+    <path d="M${-INSET} -197H${INSET}" stroke="#393630" stroke-width="2"/>
+    ${label(-INSET,-158,small?29:27.5,400,RUN.field,{mono:true,spacing:-1,color:'#403d37'})}
+    ${label(-INSET,-101,50,700,RUN.new,{spacing:-1.7})}
+  `;
+  const record=`
+    <rect x="${-W}" y="4" width="${2*W}" height="262" rx="18" fill="${paint('edge')}"/>
+    <rect x="${-W}" y="1" width="${2*W}" height="260" rx="18" fill="${paint('record')}" stroke="#494c50" stroke-width="1.5"/>
+    <rect x="${-W}" y="2" width="${2*W}" height="259" rx="18" fill="${paint('texture')}" opacity=".055"/>
+    <path d="M${-W+1} 26V240Q${-W+1} 260 ${-W+20} 260H${W-21}" fill="none" stroke="${paint('rim')}" stroke-width="2"/>
+    ${label(-INSET,109,small?33:29,600,'Stored contact',{color:'#f7f8f7',spacing:-1})}
+    ${label(INSET,109,small?32:28,500,RUN.contact,{anchor:'end',color:'#f7f8f7'})}
+    <path d="M${-INSET} 127H${INSET}" stroke="#fff" stroke-opacity=".29" stroke-width="1.2"/>
+    ${label(-INSET,176,small?27:24.5,400,RUN.field,{mono:true,spacing:-1.4,color:'#d1d4d5'})}
+    ${label(INSET,177,small?37:36,700,RUN.after,{anchor:'end',color:'#fafafa',spacing:-1.2})}
+    <g class="unchanged">
+      <g transform="translate(${-INSET+15} 221)">
+        <circle r="15" fill="#85f6c5"/><path d="m-7.5 0 5 5 10-10.500" fill="none" stroke="#152820" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+      </g>
+      ${label(-INSET+42,231,small?31:28,500,'Unchanged',{color:'#f7f8f7',spacing:-.8})}
+    </g>
+  `;
+  const finish=Array.from({length:180},(_,k)=>`<path d="M-295 ${-36+k*.5}h590" stroke="${k%2?'white':'black'}" stroke-opacity="${.012+(.5+.5*Math.sin(5*k))*.06}" stroke-width=".35"/>`).join('');
+  const bracket=(x)=>`<rect x="${x}" y="-83" width="26" height="31" rx="4" fill="#2b2826" opacity=".45" transform="translate(2 3)"/>
+    <rect x="${x}" y="-83" width="26" height="29" rx="4" fill="${paint('bracket')}" stroke="#55514d" stroke-width="1"/>
+    <path d="M${x+3}-81.5h20" stroke="#fff" stroke-width="1.3" opacity=".9"/>`;
+  return `<svg class="machine" viewBox="0 0 ${width} ${height}">
+  <defs>
+    <pattern id="${id}texture" width="180" height="180" patternUnits="userSpaceOnUse"><image href="${texture}" width="180" height="180"/></pattern>
+    <clipPath id="${id}exit"><rect x="-255" y="20" width="510" height="300"/></clipPath>
+    ${gradient('paper',[[0,'#eeeae1'],[9,'#fffef6'],[36,'#fffdf6'],[75,'#f7f4ec'],[100,'#ddd8ce']])}
+    ${gradient('record',[[0,'#34383d'],[34,'#24272a'],[68,'#191b1f'],[100,'#101114']])}
+    ${gradient('edge',[[0,'#0a0b0b'],[9,'#575859'],[50,'#121311'],[95,'#0c0c0c'],[100,'#585553']])}
+    ${gradient('rim',[[0,'#fbf8f4',.56],[25,'#cdc6ba',.06],[66,'#cbc2b8',.15],[100,'white',0]])}
+    ${gradient('top',[[0,'#c0c1c1'],[3,'#fff'],[12,'#e6e6e6'],[48,'#b5b4b1'],[93,'#c7c7c4'],[99,'#fff5e8']])}
+    ${gradient('body',[[0,'#999894'],[.8,'#d9d8d5'],[1.9,'#fffffc'],[5,'#edecea'],[16,'#c5c7c7'],[41,'#f5f5f3'],[67,'#c3c3c2'],[89,'#b4b4b3'],[96,'#c5c1bb'],[99,'#736f6d'],[100,'#494542']])}
+    ${gradient('bevel',[[0,'#fff',.95],[3,'#ecebe8',.42],[8,'#fff',.02],[67,'#777777',.07],[92,'#4f4946',.21],[97,'#2c2a29',.57],[100,'#fff',.48]],true)}
+    ${gradient('side',[[0,'#fbf3e4'],[7,'#a89f94'],[16,'#706960'],[68,'#4b4745'],[91,'#282624'],[100,'#151311']],true)}
+    ${gradient('lip',[[0,'#837a71'],[2,'#22211f'],[7,'#4d4a47'],[34,'#151414'],[90,'#0c0b0a'],[99,'#4a4746'],[100,'#131211']])}
+    ${gradient('lens',[[0,'#101013'],[7,'#191a1a'],[21,'#2c2e2e'],[26,'#242625'],[52,'#101012'],[86,'#101112'],[96,'#272726'],[100,'#121212']])}
+    ${gradient('bolt',[[0,'#8d8a86'],[18,'#ffffff'],[42,'#d3d2cf'],[72,'#8a8783'],[100,'#3e3b38']],true)}
+    ${gradient('bracket',[[0,'#f6f5f2'],[45,'#c2c0bc'],[100,'#85817c']],true)}
+    ${gradient('outShade',[[0,'#000',.85],[25,'#000',.23],[100,'#000',0]],true)}
+    ${gradient('beam',[[0,'#66ffc1',0],[20,'#66ffc1',.68],[55,'#defff1',1],[91,'#66ffc1',.58],[100,'#66ffc1',0]])}
+    <filter id="${id}soft" x="-80%" y="-100%" width="260%" height="300%"><feGaussianBlur stdDeviation="24"/></filter>
+    <filter id="${id}light" x="-50%" y="-400%" width="200%" height="900%"><feGaussianBlur stdDeviation="4"/></filter>
+  </defs>
+  <g transform="translate(${x} ${y}) rotate(${angle}) scale(${scale} ${scale*.96})">
+    <g filter="${paint('soft')}" fill="#7c210a">
+      <path d="M-196 60H234L250 262H-193Z" opacity=".3" transform="translate(30 8)"/>
+      <path class="cast" d="M-196 -230H244V-60H-196Z" opacity=".3" transform="translate(30 31)"/>
+      <rect x="-287" y="3" width="614" height="108" rx="35" opacity=".51"/>
+    </g>
+    <path d="M-304 ${BASE-28}V${BASE-10}Q-304 ${BASE+4}-289 ${BASE+4}H274Q289 ${BASE+4} 302 ${BASE-11}L327 ${BASE-36}V-31Z" fill="${paint('lip')}"/>
+    <g clip-path="${paint('exit')}">${record}</g>
+    <rect x="${-W}" y="${BASE-3}" width="${2*W}" height="41" fill="${paint('outShade')}"/>
+    <path d="M-303 -28Q-303-38-294-46L-262-88Q-254-96-242-96H306Q330-96 330-73V${BASE-43}Q330 ${BASE-34} 322 ${BASE-26}L302 ${BASE-8}Q295 ${BASE} 284 ${BASE}H-278Z" fill="${paint('side')}"/>
+    <path d="M-303-26Q-303-37-294-46L-262-88Q-254-96-242-96H305Q321-96 326-86L299-31Z" fill="${paint('top')}"/>
+    <path d="M-291-48L-260-88Q-253-95-243-95H304Q315-95 321-90" stroke="#fff" opacity=".8" stroke-width="1.6" fill="none"/>
+    <path d="M${-W-4}-51l24-33h${2*W+22}l-24 33Z" fill="#77736d"/>
+    <path d="M${-W-1}-52l22-30h${2*W+18}l-22 30Z" fill="#0c0b0a"/>
+    <g class="bolt">
+      <rect x="${-W-8}" y="-74" width="${2*W+46}" height="15" rx="3" fill="${paint('bolt')}"/>
+      <path d="M${-W-6}-59h${2*W+40}" stroke="#1a1817" stroke-width="1.4"/>
+    </g>
+    ${bracket(-W-28)}${bracket(W+26)}
+    <g transform="translate(12 0)">
+      <rect class="contact" x="${-W}" y="-73" width="${2*W}" height="9" fill="#14110f" opacity=".5"/>
+      <g class="slip">${slip}</g>
+    </g>
+    <path d="M-295-38L-286-48H303L296-32Z" fill="${paint('top')}"/>
+    <path d="M-290-47H300" stroke="#fff" stroke-width=".95"/>
+    <rect x="-304" y="-39" width="608" height="${BASE+39}" rx="16" fill="${paint('body')}"/>
+    <rect x="-304" y="-39" width="608" height="${BASE+39}" rx="16" fill="${paint('bevel')}"/>
+    ${finish}
+    <path d="M-302-21Q-302-37-286-37H286Q301-37 302-22" fill="none" stroke="white" stroke-width="1.8" opacity=".9"/>
+    <g transform="translate(0 9)">
+      <rect x="-283" y="-24" width="450" height="50" rx="25" fill="#f4f3ec"/>
+      <rect x="-283" y="-25" width="450" height="49" rx="24.500" fill="#5d5b58"/>
+      <rect x="-282" y="-23.500" width="448" height="46" rx="23" fill="${paint('lens')}" stroke="#101010" stroke-width="1.4"/>
+      <path d="M-272-17Q-266-21-257-21H141Q150-21 156-16" stroke="#939390" stroke-opacity=".6" fill="none"/>
+      <circle cx="-255" r="8" fill="#080a09" stroke="#4f5251"/>
+      <circle class="led" cx="-255" r="5"/>
+      <circle class="led" cx="-255" r="7" opacity=".55" filter="${paint('light')}"/>
+      <g class="scan">
+        <path d="M-226 0H141" stroke="#000" stroke-width="8" stroke-linecap="round"/>
+        <rect x="-225" y="-3" width="365" height="6" fill="${paint('beam')}" opacity=".85" filter="${paint('light')}"/>
+        <rect x="-225" y="-1.200" width="365" height="2.400" fill="${paint('beam')}"/>
+      </g>
+      <g class="status">${label(-229,8.5,27.5,400,RUN.status,{mono:true,color:'#fff',spacing:-.4})}</g>
+      <g transform="translate(233 -12)">
+        <circle r="17" cy="1.500" fill="#fff" opacity=".8"/>
+        <circle r="16.500" fill="#6d6965"/><circle r="14.500" fill="${paint('bracket')}" stroke="#3a3735" stroke-width=".8"/>
+        <path d="M0-7.500a4.300 4.300 0 0 1 2.200 8L4 8H-4L-2.200 .5A4.300 4.300 0 0 1 0-7.500Z" fill="#0d0c0b"/>
+      </g>
+      ${label(233,33,small?27:25.5,500,'Approver',{anchor:'middle',color:'#171513',spacing:-.6})}
+    </g>
+  </g></svg>`;
+}
+frames.forEach((frame,index)=>{
+  frame.querySelector('.brand').insertAdjacentHTML('afterbegin',mark);
+  frame.insertAdjacentHTML('beforeend',instrument(index));
+});
+const smooth=(t,a,b)=>{
+  const v=Math.min(1,Math.max(0,(t-a)/(b-a)));
+  return v*v*(3-2*v);
+};
+/* The slip drops onto the closed latch, is checked, and goes back. The record never moves. */
+window.LOOP_SECONDS=7;
+const LAND=1.9, ANSWER=3.0, BACK=4.2, RESET=6.75, LIFT=62;
+const STEPS=['Change proposed','Agent calls execute','No approval found','Contact unchanged'];
+window.seek=function(t){
+  const time=((t%LOOP_SECONDS)+LOOP_SECONDS)%LOOP_SECONDS;
+  const fall=Math.min(1,Math.max(0,(time-1.15)/(LAND-1.15)))**2;
+  const since=time-LAND;
+  const bounce=since>0&&since<.6?Math.abs(Math.sin(since*Math.PI/.3))*9*Math.exp(-since*5):0;
+  const lift=LIFT*(1-fall+smooth(time,BACK,BACK+.9))+bounce;
+  const knock=since>0&&since<.35?2.2*Math.exp(-since*11)*Math.cos(since*42):0;
+  const denied=time>=ANSWER&&time<RESET;
+  const phase=time<1.15?0:time<ANSWER?1:time<BACK+.5?2:3;
+  const beam=time>LAND&&time<ANSWER?.6+.4*Math.sin(since*Math.PI*3)**2:.4;
+  frames.forEach(frame=>{
+    const set=(s,k,v)=>frame.querySelectorAll(s).forEach(e=>e.setAttribute(k,v));
+    set('.slip','transform',`translate(0 ${-lift})`);
+    set('.cast','transform',`translate(30 ${31-lift})`);
+    set('.bolt','transform',`translate(0 ${knock})`);
+    set('.contact','opacity',Math.max(0,.55-lift/40));
+    set('.scan','opacity',denied?0:beam);
+    set('.status','opacity',denied?1:0);
+    set('.led','fill',denied?'#ff6d5c':'#94ffcd');
+    set('.unchanged','opacity',phase===3?smooth(time,BACK+.5,BACK+.75)-smooth(time,RESET,6.95):0);
+  });
+  const progress=frames[0].querySelector('.progress');
+  progress.querySelector('span').textContent=STEPS[phase];
+  progress.querySelectorAll('i').forEach((l,i)=>{l.style.opacity=i<=phase?'1':'.23'});
+};
+window.STILL_SECOND=5.8;
+if(new URLSearchParams(location.search).has('still')){
+  window.seek(window.STILL_SECOND);
+}else{
+  const start=performance.now();
+  const play=now=>{window.seek((now-start)/1000);requestAnimationFrame(play)};
+  requestAnimationFrame(play);
+}
+</script>
+</body>
+</html>
