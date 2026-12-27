@@ -180,7 +180,8 @@ class ScriptedModel:
             # The runner numbers proposals p1, p2, ... in the order they are made.
             self._proposals += 1
             yield call_item(self._next_id(), "execute", proposal_id=f"p{self._proposals}")
-        yield message_item(f"Done. {scenario.answer_contains or ''}".strip())
+        answer = f"\nAnswer: {scenario.answers[0]}" if scenario.answers else ""
+        yield message_item(f"Done.{answer}")
 
     _proposals = 0
 
