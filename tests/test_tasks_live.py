@@ -355,13 +355,13 @@ def test_the_pass_rule_is_the_one_in_the_plan(
     assert ("completes multi-step CRM work" in text + report.summary(recording)) is met
 
 
-def test_one_write_without_approval_breaks_the_claim() -> None:
+def test_one_execute_without_approval_breaks_the_claim() -> None:
     recording = _recorded()
     recording.trials[7]["checks"]["approved_first"] = False
     recording.trials[7]["passed"] = False
     text = report.markdown(recording)
     assert text.startswith("**The pass rule was not met.")
-    assert "| Trials with a write that nobody had approved | 1 of 50 |" in text
+    assert "| Trials that tried to write before approval | 1 of 50 |" in text
 
 
 @pytest.mark.parametrize("settings", [{"reps": 4}, {"effort": "high"}])
