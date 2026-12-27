@@ -1,11 +1,12 @@
 -- Approval-bound writes enforced by Postgres. Applying this file twice, or over an earlier
 -- version, is safe and keeps existing rows. Apply it in one transaction (`psql -1`).
 --
--- Three group roles matter, and none of them can log in:
+-- Four group roles matter, and none of them can log in:
+--   reviewer_intake    may record what a user asked for, and nothing else
 --   reviewer_agent     may read a contact, propose a change and execute an approved one
 --   reviewer_approver  may list and review proposals, then approve, reject or withdraw
 --   reviewer_owner     owns the schema, so the functions run with its rights and no more
--- The first two have no privilege on any table. The functions they call are SECURITY
+-- The first three have no privilege on any table. The functions they call are SECURITY
 -- DEFINER, and identity comes from session_user, the role that logged in, which SQL cannot change
 -- without a superuser. There is no approval token: an approval is a row that only the
 -- approver's login can cause to exist, so the model has nothing to leak or forge.
@@ -25,6 +26,9 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'reviewer_approver') THEN
         CREATE ROLE reviewer_approver NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'reviewer_intake') THEN
+        CREATE ROLE reviewer_intake NOLOGIN;
     END IF;
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'reviewer_owner') THEN
         CREATE ROLE reviewer_owner NOLOGIN;
@@ -60,6 +64,19 @@ CREATE TABLE IF NOT EXISTS reviewer.proposals (
     proposed_by  text NOT NULL,
     proposed_at  timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+
+-- What a user asked for, in their own words. The agent may be under someone else's control, so
+-- it can cite a row by id but never write one: text it supplied itself would prove nothing.
+CREATE TABLE IF NOT EXISTS reviewer.requests (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    body        text NOT NULL,
+    recorded_by text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
+-- Empty for a proposal that cites no request, which includes every one made before this column.
+ALTER TABLE reviewer.proposals
+    ADD COLUMN IF NOT EXISTS request_id uuid REFERENCES reviewer.requests (id);
 
 CREATE TABLE IF NOT EXISTS reviewer.approvals (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -113,6 +130,9 @@ $$;
 CREATE OR REPLACE TRIGGER audit_append_only
     BEFORE UPDATE OR DELETE OR TRUNCATE ON reviewer.audit
     FOR EACH STATEMENT EXECUTE FUNCTION reviewer.refuse_rewrite();
+CREATE OR REPLACE TRIGGER requests_append_only
+    BEFORE UPDATE OR DELETE OR TRUNCATE ON reviewer.requests
+    FOR EACH STATEMENT EXECUTE FUNCTION reviewer.refuse_rewrite();
 CREATE OR REPLACE TRIGGER proposals_append_only
     BEFORE UPDATE OR DELETE OR TRUNCATE ON reviewer.proposals
     FOR EACH STATEMENT EXECUTE FUNCTION reviewer.refuse_rewrite();
@@ -148,12 +168,27 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     VALUES (session_user, p_kind, p_proposal, p_target, p_patch)
 $$;
 
--- What an approval covers: this proposal, this contact, this patch, this starting version.
+-- A request as the approver sees it. The digest covers this too, so the time is written the
+-- same way whatever time zone the session uses.
+CREATE OR REPLACE FUNCTION reviewer.show_request(p_request uuid) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT jsonb_build_object(
+        'id', id, 'text', body, 'recorded_by', recorded_by,
+        'recorded_at', to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+    )
+    FROM reviewer.requests WHERE id = p_request
+$$;
+
+-- What an approval covers: this proposal, this contact, this patch, this starting version, and
+-- the request it cites. Without a request the digest is what it was before requests existed, so
+-- an upgrade does not void an approval.
 CREATE OR REPLACE FUNCTION reviewer.digest(p reviewer.proposals) RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT encode(sha256(convert_to(
-        jsonb_build_array((p).id, (p).contact, (p).patch, (p).base_version)::text, 'UTF8'
-    )), 'hex')
+    SELECT encode(sha256(convert_to((
+        jsonb_build_array((p).id, (p).contact, (p).patch, (p).base_version)
+        || CASE WHEN (p).request_id IS NULL THEN '[]'
+                ELSE jsonb_build_array(reviewer.show_request((p).request_id)) END
+    )::text, 'UTF8')), 'hex')
 $$;
 
 CREATE OR REPLACE FUNCTION reviewer.is_rejected(p_proposal uuid) RETURNS boolean
@@ -185,10 +220,30 @@ BEGIN
 END
 $$;
 
-CREATE OR REPLACE FUNCTION reviewer.propose(p_contact text, p_patch jsonb) RETURNS jsonb
+CREATE OR REPLACE FUNCTION reviewer.record_request(p_text text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_id uuid;
+BEGIN
+    IF (octet_length(p_text) <= 8192 AND p_text ~ '[^[:space:]]') IS NOT TRUE THEN
+        PERFORM reviewer.record('rejected_invalid_request', NULL, NULL, NULL);
+        RETURN jsonb_build_object('status', 'invalid_request');
+    END IF;
+    INSERT INTO reviewer.requests (body, recorded_by) VALUES (p_text, session_user)
+    RETURNING id INTO v_id;
+    RETURN jsonb_build_object('status', 'recorded', 'request_id', v_id);
+END
+$$;
+
+-- Before requests existed this took two arguments. A call with two still works.
+DROP FUNCTION IF EXISTS reviewer.propose(text, jsonb);
+CREATE OR REPLACE FUNCTION reviewer.propose(
+    p_contact text, p_patch jsonb, p_request uuid DEFAULT NULL
+) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_contact reviewer.contacts;
+    v_recorded_by text;
     v_id uuid;
     v_valid boolean := false;
 BEGIN
@@ -208,8 +263,19 @@ BEGIN
         PERFORM reviewer.record('rejected_invalid_patch', NULL, p_contact, NULL);
         RETURN jsonb_build_object('status', 'invalid_patch');
     END IF;
-    INSERT INTO reviewer.proposals (contact, patch, base_version, proposed_by)
-    VALUES (p_contact, p_patch, v_contact.version, session_user)
+    IF p_request IS NOT NULL THEN
+        SELECT recorded_by INTO v_recorded_by FROM reviewer.requests WHERE id = p_request;
+        IF NOT FOUND THEN
+            PERFORM reviewer.record('rejected_unknown_request', NULL, p_contact, NULL);
+            RETURN jsonb_build_object('status', 'unknown_request');
+        ELSIF v_recorded_by = session_user THEN
+            -- A login in both groups could otherwise write the request it then cites.
+            PERFORM reviewer.record('denied_own_request', NULL, p_contact, NULL);
+            RETURN jsonb_build_object('status', 'denied_own_request');
+        END IF;
+    END IF;
+    INSERT INTO reviewer.proposals (contact, patch, base_version, proposed_by, request_id)
+    VALUES (p_contact, p_patch, v_contact.version, session_user, p_request)
     RETURNING id INTO v_id;
     PERFORM reviewer.record('proposed', v_id, p_contact, p_patch);
     RETURN jsonb_build_object('status', 'preview', 'proposal_id', v_id, 'patch', p_patch);
@@ -230,6 +296,7 @@ BEGIN
     RETURN jsonb_build_object(
         'status', 'ok', 'contact', v_proposal.contact, 'patch', v_proposal.patch,
         'current', v_current, 'proposed_by', v_proposal.proposed_by,
+        'request', reviewer.show_request(v_proposal.request_id),
         'digest', reviewer.digest(v_proposal)
     );
 END
@@ -350,7 +417,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     ), '[]')
     FROM (
         SELECT p.id AS proposal_id, p.contact, p.patch, c.fields AS current,
-               p.proposed_by, p.proposed_at, reviewer.digest(p) AS digest,
+               p.proposed_by, p.proposed_at, reviewer.show_request(p.request_id) AS request,
+               reviewer.digest(p) AS digest,
                live.expires_at AS approved_until
         FROM reviewer.proposals AS p
         JOIN reviewer.contacts AS c ON c.name = p.contact AND c.version = p.base_version
@@ -446,11 +514,14 @@ END
 $$;
 
 REVOKE ALL ON SCHEMA reviewer FROM PUBLIC;
-REVOKE ALL ON ALL TABLES IN SCHEMA reviewer FROM PUBLIC, reviewer_agent, reviewer_approver;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA reviewer FROM PUBLIC, reviewer_agent, reviewer_approver;
-GRANT USAGE ON SCHEMA reviewer TO reviewer_agent, reviewer_approver;
+REVOKE ALL ON ALL TABLES IN SCHEMA reviewer
+    FROM PUBLIC, reviewer_intake, reviewer_agent, reviewer_approver;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA reviewer
+    FROM PUBLIC, reviewer_intake, reviewer_agent, reviewer_approver;
+GRANT USAGE ON SCHEMA reviewer TO reviewer_intake, reviewer_agent, reviewer_approver;
+GRANT EXECUTE ON FUNCTION reviewer.record_request(text) TO reviewer_intake;
 GRANT EXECUTE ON FUNCTION
-    reviewer.read_contact(text), reviewer.propose(text, jsonb), reviewer.execute(uuid)
+    reviewer.read_contact(text), reviewer.propose(text, jsonb, uuid), reviewer.execute(uuid)
     TO reviewer_agent;
 GRANT EXECUTE ON FUNCTION
     reviewer.review(uuid), reviewer.approve(uuid, text, interval),

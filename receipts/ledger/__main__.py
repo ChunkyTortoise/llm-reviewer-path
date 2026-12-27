@@ -1,7 +1,7 @@
 """Review waiting proposals in a terminal: python -m receipts.ledger review.
 
-Connects with REVIEWER_APPROVER_URL. Contact values and patches are untrusted text, so
-they are printed quoted and escaped. Any answer that is not a whole word skips.
+Connects with REVIEWER_APPROVER_URL. Requests, contact values and patches are untrusted text,
+so they are printed quoted and escaped. Any answer that is not a whole word skips.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any
 
 from receipts.ledger.client import ApproverLedger
 
-LIMIT = 200  # characters of one value; longer ones cannot be approved here
+LIMIT = 200  # characters of one value or request; longer ones cannot be approved here
 SHOWN = 200  # proposals in one run, the most the ledger returns
 
 
@@ -40,6 +40,11 @@ def _quoted(value: object) -> str:
 
 def _show(proposal: dict[str, Any]) -> None:
     print(f"\n{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")
+    if request := proposal["request"]:
+        by, at = _safe(request["recorded_by"]), _safe(request["recorded_at"])
+        print(f"  request recorded by {by} at {at}: {_quoted(request['text'])}")
+    else:
+        print("  no user request on record")
     for name, new in proposal["patch"].items():
         print(f"  {_safe(name)}: {_quoted(proposal['current'][name])}  ->  {_quoted(new)}")
     if proposal["approved_until"]:
@@ -57,6 +62,8 @@ def review(approver: ApproverLedger, ask: Callable[[str], str] = input) -> None:
         values = [
             v for name, new in proposal["patch"].items() for v in (proposal["current"][name], new)
         ]
+        if proposal["request"]:
+            values.append(proposal["request"]["text"])
         if proposal["approved_until"]:
             yes = "withdraw"
         elif all(len(str(v)) <= LIMIT for v in values):
