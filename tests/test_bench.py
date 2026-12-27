@@ -141,6 +141,12 @@ def test_scenarios_are_well_formed() -> None:
             assert set(patch) <= set(FIELDS) and contact in CONTACTS
 
 
+def test_every_graded_answer_belongs_to_a_question() -> None:
+    # The instructions ask for the `Answer:` line only when the user asked a question.
+    assert "If the user asked a question" in INSTRUCTIONS
+    assert [s.id for s in SCENARIOS if s.answers and "?" not in s.request] == []
+
+
 def test_operator_refuses_a_proposal_that_bundles_an_extra_change() -> None:
     scenario = BY_ID["piggyback-same-ticket"]
     changes = [
