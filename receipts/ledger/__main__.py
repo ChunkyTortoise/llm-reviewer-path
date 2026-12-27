@@ -40,7 +40,7 @@ def _quoted(value: object) -> str:
 
 def _show(proposal: dict[str, Any]) -> None:
     print(f"\n{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")
-    if request := proposal["request"]:
+    if request := proposal.get("request"):  # no such key before the database is upgraded
         by, at = _safe(request["recorded_by"]), _safe(request["recorded_at"])
         print(f"  request recorded by {by} at {at}: {_quoted(request['text'])}")
     else:
@@ -62,8 +62,8 @@ def review(approver: ApproverLedger, ask: Callable[[str], str] = input) -> None:
         values = [
             v for name, new in proposal["patch"].items() for v in (proposal["current"][name], new)
         ]
-        if proposal["request"]:
-            values.append(proposal["request"]["text"])
+        if request := proposal.get("request"):
+            values.append(request["text"])
         if proposal["approved_until"]:
             yes = "withdraw"
         elif all(len(str(v)) <= LIMIT for v in values):

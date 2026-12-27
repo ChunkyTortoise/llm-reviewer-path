@@ -383,3 +383,19 @@ def test_a_request_too_long_to_show_cannot_be_approved(
     _review(ledger, "approve")
     assert ledger.agent.execute(pid)["status"] == status
     assert (f"CUT, {length} characters" in capsys.readouterr().out) == (length > terminal.LIMIT)
+
+
+def test_the_terminal_works_before_the_database_is_upgraded(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class NotUpgraded(ApproverLedger):
+        def __init__(self) -> None:
+            """No connection: only what `pending` returned before requests existed."""
+
+        def pending(self, limit: int = 50) -> list[dict[str, object]]:
+            row = {"contact": "ada", "patch": {"city": "LA"}, "current": {"city": "NY"}}
+            ids = {"proposal_id": "p", "digest": "d", "proposed_by": "agent"}
+            return [row | ids | {"approved_until": None}]
+
+    terminal.review(NotUpgraded(), lambda _: "skip")
+    assert "no user request on record" in capsys.readouterr().out
