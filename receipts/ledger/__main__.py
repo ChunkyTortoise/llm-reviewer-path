@@ -40,14 +40,16 @@ def _quoted(value: object, limit: int | None = LIMIT) -> str:
 
 
 def _show(proposal: dict[str, Any]) -> None:
-    print(f"\n{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")
+    print()
+    # The request comes first: a long one must not push the contact away from the question.
     if request := proposal.get("request"):  # no such key before the database is upgraded
         by, at = _safe(request["recorded_by"]), _safe(request["recorded_at"])
         # Never cut: the database bounds its size, and leaving it out must not be easier.
         text = _quoted(request["text"], limit=None)
-        print(f"  request recorded by {by} at {at}: {text}")
+        print(f"request recorded by {by} at {at}: {text}")
     else:
-        print("  no user request on record")
+        print("no user request on record")
+    print(f"{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")
     for name, new in proposal["patch"].items():
         print(f"  {_safe(name)}: {_quoted(proposal['current'][name])}  ->  {_quoted(new)}")
     if proposal["approved_until"]:

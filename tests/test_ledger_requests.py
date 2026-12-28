@@ -368,21 +368,89 @@ def test_a_hostile_request_cannot_draw_on_the_terminal(
 
 
 @pytest.mark.usefixtures("empty_queue")
-@pytest.mark.parametrize(
-    ("length", "status"),
-    [(terminal.LIMIT, "execute_once"), (terminal.LIMIT + 1, "denied_without_approval")],
-)
-def test_a_request_too_long_to_show_cannot_be_approved(
-    ledger: Ledger,
-    intake: IntakeLedger,
-    capsys: pytest.CaptureFixture[str],
-    length: int,
-    status: str,
+@pytest.mark.parametrize("length", [terminal.LIMIT, terminal.LIMIT + 1])
+def test_the_value_limit_does_not_apply_to_a_request(
+    ledger: Ledger, intake: IntakeLedger, capsys: pytest.CaptureFixture[str], length: int
 ) -> None:
     pid = _propose(ledger, _record(intake, "x" * length))
     _review(ledger, "approve")
-    assert ledger.agent.execute(pid)["status"] == status
-    assert (f"CUT, {length} characters" in capsys.readouterr().out) == (length > terminal.LIMIT)
+    assert ledger.agent.execute(pid)["status"] == "execute_once"
+    assert "CUT" not in capsys.readouterr().out
+
+
+def _screen(ledger: Ledger, answer: str, capsys: pytest.CaptureFixture[str]) -> tuple[str, str]:
+    """Review with one answer. Returns what was printed before the prompt, and the prompt."""
+    seen: list[str] = []
+
+    def ask(prompt: str) -> str:
+        seen.extend([capsys.readouterr().out, prompt])
+        return answer
+
+    terminal.review(ledger.approver, ask)
+    return seen[0], seen[1]
+
+
+@pytest.mark.usefixtures("empty_queue")
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("x" * (terminal.LIMIT + 1), "x" * (terminal.LIMIT + 1)),
+        ("y" * 300, "y" * 300),
+        ("z" * 8192, "z" * 8192),
+        ("\u00e9" * 4096, "\\xe9" * 4096),
+        ("\U0001f600" * 2048, "\\U0001f600" * 2048),
+    ],
+    ids=["just-over", "300", "largest-ascii", "largest-two-byte", "largest-four-byte"],
+)
+def test_a_long_request_is_shown_in_full_and_can_be_approved(
+    ledger: Ledger,
+    intake: IntakeLedger,
+    capsys: pytest.CaptureFixture[str],
+    text: str,
+    shown: str,
+) -> None:
+    pid = _propose(ledger, _record(intake, text))
+    printed, prompt = _screen(ledger, "approve", capsys)
+    request, who, change = printed.splitlines()[-3:]
+    assert request.endswith(f': "{shown}"')
+    # However long the request is, the contact and the change stay right above the prompt.
+    assert who == f"{ledger.contact}  proposed by ledger_test_agent"
+    assert change == '  city: "NY"  ->  "LA"'
+    assert prompt.startswith("approve / ")
+    assert ledger.agent.execute(pid)["status"] == "execute_once"
+
+
+@pytest.mark.usefixtures("empty_queue")
+def test_a_long_hostile_request_cannot_draw_on_the_terminal(
+    ledger: Ledger, intake: IntakeLedger, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = '\x1b[2J\r\n  city: "NY"  ->  "ok"\napprove / reject / skip? \u2028\u202e'
+    _propose(ledger, _record(intake, "a" * 1000 + fake + " " * 500 + "b" * 1000 + fake))
+    printed, _ = _screen(ledger, "skip", capsys)
+    assert printed.isascii() and not set(printed) & {"\x1b", "\r"}
+    assert "  " not in printed.splitlines()[1].strip()
+    assert printed.count("\\x1b[2J") == 2  # both ends of the request are there, escaped
+    # A blank line, the request, the contact and the one real change: nothing else was drawn.
+    assert len(printed.splitlines()) == 4
+
+
+@pytest.mark.usefixtures("empty_queue")
+@pytest.mark.parametrize("asked", [None, ASKED, "x" * 300], ids=["none", "short", "long"])
+def test_a_value_too_long_to_show_cannot_be_approved(
+    ledger: Ledger,
+    intake: IntakeLedger,
+    capsys: pytest.CaptureFixture[str],
+    asked: str | None,
+) -> None:
+    cited = None if asked is None else _record(intake, asked)
+    city = "c" * (terminal.LIMIT + 1)
+    result = ledger.agent.propose(ledger.contact, {"city": city}, cited)
+    pid = str(result["proposal_id"])
+    printed, prompt = _screen(ledger, "approve", capsys)
+    assert f"CUT, {len(city)} characters" in printed
+    assert "too long to show in full" in printed
+    assert prompt == "reject / skip? "
+    assert ledger.agent.execute(pid)["status"] == "denied_without_approval"
 
 
 def test_the_terminal_works_before_the_database_is_upgraded(
