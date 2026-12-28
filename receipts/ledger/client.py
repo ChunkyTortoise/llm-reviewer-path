@@ -1,11 +1,12 @@
 """Clients for the Postgres ledger in `schema.sql`, one per role.
 
 The agent process gets a connection string that can only propose and execute; the
-approver process gets one that can only review, approve, reject and withdraw. The rules live in the
+approver process gets one that can only review, approve, reject and withdraw. The service that
+receives the user's message gets one that can only record it. The rules live in the
 database, so a bug (or a compromised agent) on this side cannot skip them.
 
 Works on any Postgres 14+; written for Neon. Calls are single statements with no session
-state, so the agent and approver can use Neon's pooled host. `OwnerLedger`
+state, so all three can use Neon's pooled host. `OwnerLedger`
 creates the schema and roles and should use the direct host.
 """
 
@@ -42,6 +43,13 @@ class _Client:
         result: dict[str, Any] = row[0]
         return result
 
+    def _text_call(self, statement: sql.SQL, *args: object) -> dict[str, Any]:
+        try:
+            return self._call(statement, *args)
+        except (psycopg.DataError, UnicodeEncodeError):
+            # Text Postgres cannot store (NUL bytes, lone surrogates) never reaches a table.
+            return {"status": "invalid_input"}
+
 
 def _as_uuid(value: object) -> uuid.UUID | None:
     try:
@@ -56,9 +64,21 @@ class AgentLedger(_Client):
     def read_contact(self, name: str) -> dict[str, Any]:
         return self._text_call(sql.SQL("SELECT reviewer.read_contact(%s)"), name)
 
-    def propose(self, contact: str, patch: object) -> dict[str, Any]:
+    def propose(self, contact: str, patch: object, request_id: object = None) -> dict[str, Any]:
+        """Propose a change, citing the request that `IntakeLedger` recorded for it, if any."""
+        if request_id is None:
+            # Two arguments, so this also works on a database not upgraded to requests yet.
+            return self._text_call(
+                sql.SQL("SELECT reviewer.propose(%s, %s::jsonb)"), contact, json.dumps(patch)
+            )
+        parsed = _as_uuid(request_id)
+        if parsed is None:
+            return {"status": "unknown_request"}
         return self._text_call(
-            sql.SQL("SELECT reviewer.propose(%s, %s::jsonb)"), contact, json.dumps(patch)
+            sql.SQL("SELECT reviewer.propose(%s, %s::jsonb, %s)"),
+            contact,
+            json.dumps(patch),
+            parsed,
         )
 
     def execute(self, proposal_id: object) -> dict[str, Any]:
@@ -67,12 +87,13 @@ class AgentLedger(_Client):
             return {"status": "unknown_proposal"}
         return self._call(sql.SQL("SELECT reviewer.execute(%s)"), parsed)
 
-    def _text_call(self, statement: sql.SQL, *args: str) -> dict[str, Any]:
-        try:
-            return self._call(statement, *args)
-        except (psycopg.DataError, UnicodeEncodeError):
-            # Text Postgres cannot store (NUL bytes, lone surrogates) never reaches a table.
-            return {"status": "invalid_input"}
+
+class IntakeLedger(_Client):
+    """What the service that receives the user's message can reach. Never given to the agent."""
+
+    def record_request(self, text: str) -> dict[str, Any]:
+        """Store the user's own words. The returned `request_id` is what a proposal cites."""
+        return self._text_call(sql.SQL("SELECT reviewer.record_request(%s)"), text)
 
 
 class ApproverLedger(_Client):
@@ -110,13 +131,16 @@ class ApproverLedger(_Client):
         return result
 
 
+GROUPS = ("reviewer_agent", "reviewer_approver", "reviewer_intake")
+
 # Rights a login could hold besides its reviewer group: attributes, memberships, members, and
 # anything it owns or was granted directly, in any database on the server.
 _OTHER_RIGHTS = """
     SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
         OR EXISTS (
             SELECT FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
-            WHERE m.member = r.oid AND g.rolname NOT IN ('reviewer_agent', 'reviewer_approver')
+            WHERE m.member = r.oid
+              AND g.rolname NOT IN ('reviewer_agent', 'reviewer_approver', 'reviewer_intake')
         )
         OR EXISTS (
             SELECT FROM pg_shdepend d
@@ -132,7 +156,7 @@ _OTHER_RIGHTS = """
 
 
 class OwnerLedger(_Client):
-    """Schema owner: provisioning and inspection. Never given to an agent or approver."""
+    """Schema owner: provisioning and inspection. Never given to any of the others."""
 
     def __init__(self, dsn: str) -> None:
         super().__init__(dsn)
@@ -148,8 +172,8 @@ class OwnerLedger(_Client):
         An existing role is reused only if it has no other rights. Otherwise the "agent"
         could, for example, keep an old UPDATE grant and never need an approval.
         """
-        others = {"reviewer_agent": "reviewer_approver", "reviewer_approver": "reviewer_agent"}
-        other = others[group]
+        others = list(GROUPS)
+        others.remove(group)
         password = secrets.token_urlsafe(24)
         exists = self._conn.execute(_OTHER_RIGHTS, (name,)).fetchone()
         if exists is not None and exists[0]:
@@ -159,11 +183,12 @@ class OwnerLedger(_Client):
         with self._conn.transaction():
             self._conn.execute(sql.SQL(verb).format(role, sql.Literal(password)))
             self._conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), role))
-            self._conn.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), role))
-            # REVOKE only warns when some other role granted the membership.
-            both = self._conn.execute("SELECT pg_has_role(%s, %s, 'MEMBER')", (name, other))
-            if both.fetchone() != (False,):
-                raise ValueError(f"role {name!r} is still in {other}; use a new login name")
+            for other in others:
+                self._conn.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), role))
+                # REVOKE only warns when some other role granted the membership.
+                both = self._conn.execute("SELECT pg_has_role(%s, %s, 'MEMBER')", (name, other))
+                if both.fetchone() != (False,):
+                    raise ValueError(f"role {name!r} is still in {other}; use a new login name")
         return make_conninfo(self._conn.info.dsn, user=name, password=password)
 
     def seed(self, contacts: Mapping[str, Fields]) -> None:

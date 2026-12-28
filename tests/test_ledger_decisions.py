@@ -355,7 +355,7 @@ OWNERS = """
 
 def _assert_safe_owner(conn: psycopg.Connection) -> None:
     rows = conn.execute(OWNERS).fetchall()
-    assert len(rows) == 8
+    assert len(rows) == 9
     assert {row[1:] for row in rows} == {("reviewer_owner", False, False)}
 
 

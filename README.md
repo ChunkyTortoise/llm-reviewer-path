@@ -57,6 +57,8 @@ CI runs the same tests on Postgres 17 on every push.
 
 There is no approval token to leak, guess or forge. An approval is a database row that the agent's login cannot create.
 
+A third login can [store what the user asked for](docs/ledger.md#record-what-the-user-asked-for), so the approver can compare the change with the request. The agent can cite a stored request but not write one.
+
 ## What is tested
 
 Each row runs against real Postgres, with the agent and approver on their own logins.
@@ -64,6 +66,8 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 | If this happens | Then | Test |
 |---|---|---|
 | The agent is compromised and runs its own SQL | Postgres denies all 12 statements tried, including approving, editing contacts, reading the audit log and switching role | [boundary](tests/test_ledger_boundary.py) |
+| The agent tries to write or edit a user's request, or cites one that does not exist | Refused | [requests](tests/test_ledger_requests.py) |
+| The database owner edits the stored request after the approval | The approval no longer counts | [requests](tests/test_ledger_requests.py) |
 | 8 processes race to apply one approval | 1 write, 7 suppressed duplicates, all 8 audited | [failures](tests/test_ledger_failures.py) |
 | A worker is killed (`SIGKILL`) before commit | No write and no audit claim; a retry applies it | [failures](tests/test_ledger_failures.py) |
 | A worker is killed after commit, before its caller hears the result | The retry is recognised as a duplicate | [failures](tests/test_ledger_failures.py) |

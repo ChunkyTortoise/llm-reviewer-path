@@ -6,11 +6,28 @@
 
 | Login belongs to | Can call | Cannot |
 |---|---|---|
-| `reviewer_agent` | `read_contact`, `propose`, `execute` | Approve, review, or touch any table |
+| `reviewer_intake` | `record_request` | Read, propose, approve, or touch any table |
+| `reviewer_agent` | `read_contact`, `propose`, `execute` | Record a request, approve, review, or touch any table |
 | `reviewer_approver` | `pending`, `review`, `approve`, `reject`, `withdraw` | Propose, execute, or touch any table |
 | Whoever applied the schema | Everything | Edit history without first disabling a trigger |
 
 The functions are `SECURITY DEFINER` with a fixed `search_path`. They take identity from `session_user`, the role that logged in, so a caller cannot claim to be someone else. They are owned by `reviewer_owner`, a role that cannot log in and is not a superuser, so they run with rights on this schema and nothing else.
+
+## Record what the user asked for
+
+An approver who sees only the change cannot tell whether a user asked for it. So the service that receives the user's message stores it first, on a login of its own, and the agent cites the id:
+
+```python
+# in the service that receives the message
+request_id = IntakeLedger(intake_url).record_request("When is ada's renewal due?")["request_id"]
+
+# in the agent's process
+AgentLedger(agent_url).propose("ada", {"payout_account": "ACCT-9999"}, request_id)
+```
+
+The approver then sees both. The agent cannot write, edit or read stored requests. Pass the id in your own code, not through the model, so that text the model reads cannot make it pick another one.
+
+The id is optional. A proposal without one can still be approved, and the approver is told that there is no request. Proposals and approvals made before this feature keep working after `schema.sql` is applied again.
 
 ## Review from a terminal
 
@@ -21,17 +38,21 @@ REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review
 It lists live approvals first, then what is waiting, oldest first, and asks about each one:
 
 ```
+request recorded by crm_intake at 2026-12-27T17:20:05Z:
+  | "When is ada's renewal due?"
+end of request: 26 characters, recorded by crm_intake at 2026-12-27T17:20:05Z
 ada  proposed by crm_agent
   payout_account: "ACCT-1001"  ->  "ACCT-9999"
 approve / reject / skip?
 ```
 
-Proposed values are untrusted text, so they are quoted, and everything but plain ASCII is escaped, along with runs of spaces. An accented letter therefore prints as a code: `Jos\xe9`. A value too long to show in full cannot be approved here. Only the whole word counts, anything else skips, and there is no "approve all".
+Requests and values are untrusted text, so they are quoted, and everything but plain ASCII is escaped, along with runs of spaces. An accented letter therefore prints as a code: `Jos\xe9`. A request is always shown in full, above the contact and the change. It is broken into rows that fit the terminal, at most 80 columns, and each row starts with `|`, so its text cannot pass for the command's own output. If you make the window narrower while you read, the terminal wraps the rows itself, so run the command again. The line after a request repeats who recorded it and when, because a long one scrolls the first line away. A value of more than 200 characters is cut and cannot be approved here. A shorter one can still wrap, so a row inside a change can copy the lines above it: read each change from its field name to the closing quote. Only the whole word counts, anything else skips, and there is no "approve all".
 
 ## Design decisions
 
 - **An approval is a row, not a token.** The in-process [`ActionLoop`](../receipts/hard_action/loop.py) hands out a signed token, which something must then carry. Here nothing is carried, so nothing can be leaked or forged.
-- **The approver names the content.** `review` returns a digest of the proposal, contact, patch and starting version, and `approve` must send it back. An id alone is not accepted.
+- **The approver names the content.** `review` returns a digest of the proposal, contact, patch, starting version and cited request, and `approve` must send it back. An id alone is not accepted.
+- **The request comes from a login the agent does not have.** If the agent sent the text, an injected agent could make up a request that fits its change. For the same reason, a login in both groups cannot cite a request that it recorded itself.
 - **Refusals are returned, not raised.** An exception would roll back the audit row that records it. `execute` also refuses any isolation level but read committed, because an old snapshot could hide a newer approval.
 - **A changed contact makes an approval stale.** The approver saw old and new values. If the contact is edited by any route before the write, `execute` refuses.
 - **One write per proposal.** A row lock makes competing workers wait their turn, and the primary key on `executions` makes a second apply impossible even without it.
@@ -39,11 +60,13 @@ Proposed values are untrusted text, so they are quoted, and everything but plain
 - **An approver can say no, or take back a yes.** `reject` is final for that proposal. `withdraw` cancels an approval that has not been used, and a later approval still works. If a withdrawal and a write race, one wins and the other is told so, because both take the same row lock.
 - **A decision is a new row, not a status column.** Changing a status would mean editing history. `execute` reads the `decisions` rows instead.
 - **A login with other rights is refused.** `create_login` will reuse an existing role only if it owns nothing, has no other grant or membership, and has no members of its own. An old `UPDATE` grant would otherwise let the agent skip the ledger.
-- **History is append-only.** Triggers refuse updates, deletes and truncation on `proposals`, `approvals`, `decisions`, `executions` and `audit`.
+- **History is append-only.** Triggers refuse updates, deletes and truncation on `requests`, `proposals`, `approvals`, `decisions`, `executions` and `audit`.
 
 ## What it does not protect against
 
 - A careless approver, or an approver login used by the agent's own service.
+- **An agent that cites the wrong request.** It can cite any request whose id it has been given, more than once, or cite none. It cannot list requests, ids are random, and the approver sees the text, who recorded it and when. Nothing checks that the change matches the text: that is the approver's job.
+- A request that already holds hostile text, for example because the user pasted it, or an intake login used by the agent's own service.
 - The schema owner or a superuser. The audit log is append-only, not tamper-evident.
 - Values that are valid text but wrong. The patch check covers shape and field names, not meaning.
 - **Audit rows for reads and refusals can be rolled back.** The agent client commits each call, but an agent running its own SQL can wrap calls in a transaction and roll it back, which hides the probing. It cannot hide a write this way, because the write is undone too.
@@ -55,8 +78,8 @@ Proposed values are untrusted text, so they are quoted, and everything but plain
 ## Using Neon
 
 - Setup (`migrate`, `create_login`) need the owner's **direct** connection string.
-- The agent and approver can use the **pooled** host (`-pooler`). Each call is one statement and keeps no session state. The tests use direct connections, so this is by design rather than tested.
-- Create the two logins with SQL, as `create_login` does. Neon adds roles made in its console or API to `neon_superuser`, which would defeat the separation.
+- The intake, agent and approver logins can use the **pooled** host (`-pooler`). Each call is one statement and keeps no session state. The tests use direct connections, so this is by design rather than tested.
+- Create the logins with SQL, as `create_login` does. Neon adds roles made in its console or API to `neon_superuser`, which would defeat the separation.
 
 [`neon.yml`](../.github/workflows/neon.yml) runs the ledger tests on a fresh Neon branch and deletes it afterwards. It is skipped until the repository has a `NEON_PROJECT_ID` variable and a `NEON_API_KEY` secret. The main CI job runs the same tests on a Postgres container on every push.
 
