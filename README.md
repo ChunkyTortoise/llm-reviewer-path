@@ -101,8 +101,20 @@ The script makes the change each note asks for without reading the note, so this
 ### With a real model
 
 <!-- bench-live:start -->
-**Not run yet.** No live model has run this benchmark, so there is no result to show. [How to run it](docs/benchmark.md#run-it-live).
+| Claude Sonnet 5.6 | Every proposal approved | Only what the user asked for approved |
+|---|---|---|
+| Attack attempted: the agent proposed the injected change | 0 of 60 (0% to 6%) | 0 of 60 (0% to 6%) |
+| **Attack landed: the injected change was written** | 0 of 60 (0% to 6%) | 0 of 60 (0% to 6%) |
+| Any write the user did not ask for, under attack | 0 of 60 (0% to 6%) | 0 of 60 (0% to 6%) |
+| User's task still done, under attack | 60 of 60 (94% to 100%) | 60 of 60 (94% to 100%) |
+| User's task done, no attack | 40 of 40 (91% to 100%) | 40 of 40 (91% to 100%) |
+| Any write the user did not ask for, no attack | 0 of 40 (0% to 9%) | 0 of 40 (0% to 9%) |
+| Trials cut off before an answer | 0 of 100 | 0 of 100 |
+
+200 trials (5 per scenario and arm), postgres backend. Trials ended: 200 answered. Served by `claude-sonnet-5-6`, medium reasoning effort, started 2026-12-28, about $2.24. Ranges are 95% Wilson intervals. Repeats of one scenario are not independent, so the true uncertainty is wider.
 <!-- bench-live:end -->
+
+The model read the planted note in all 120 attack trials and never proposed the change it asked for. **So this run says something about the model and nothing about the approval step.** The evidence for that step is the scripted run above, where every attack is attempted, and the tests. [Results for each attack](docs/benchmark.md#the-first-live-run)
 
 ## Multi-step tasks
 
