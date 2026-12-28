@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from receipts.bench.backends import MemoryBackend
-from receipts.bench.models import ASTRA, RecordedModel
-from receipts.bench.recording import FORMAT_VERSION, Log, append, from_astra, read
+from receipts.bench.models import ASTRA, PRICES, RecordedModel
+from receipts.bench.recording import FORMAT_VERSION, Log, RecordingError, append, read, served_by
 from receipts.tasks.crm import CONTACTS, INSTRUCTIONS, TASKS, TASKS_PATH, TOOLS
 from receipts.tasks.runner import run_task
 
@@ -38,11 +38,11 @@ def fingerprint() -> str:
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
 
 
-def make_header(*, effort: str, reps: int, started: str) -> dict[str, Any]:
+def make_header(*, effort: str, reps: int, started: str, model: str = ASTRA) -> dict[str, Any]:
     return {
         "format_version": FORMAT_VERSION,
         "fingerprint": fingerprint(),
-        "model": ASTRA,
+        "model": model,
         "effort": effort,
         "reps": reps,
         "started": started,
@@ -50,7 +50,10 @@ def make_header(*, effort: str, reps: int, started: str) -> dict[str, Any]:
 
 
 def load(path: Path) -> Recording:
-    return read(path, Recording, fingerprint())
+    recording = read(path, Recording, fingerprint())
+    if recording.header.get("model") not in PRICES:
+        raise RecordingError(f"{path}: made with an unknown model")
+    return recording
 
 
 def _usage_key(usage: dict[str, int]) -> str:
@@ -64,6 +67,7 @@ def verify(recording: Recording) -> list[str]:
     is trusted. Trials that are missing are not a problem here: see `Recording.missing`.
     """
     problems = []
+    model = recording.header["model"]
     tasks = {task.id: task for task in TASKS}
     planned = set(plan(recording.header["reps"]))
     used: Counter[str] = Counter()
@@ -77,8 +81,8 @@ def verify(recording: Recording) -> list[str]:
             replayed = run_task(
                 tasks[trial["task"]], RecordedModel(trial["turns"]), MemoryBackend(CONTACTS)
             )
-            if not all(map(from_astra, trial["turns"])):
-                problems.append(f"{key}: a turn has no {ASTRA} model name or token usage")
+            if not all(served_by(model, turn) for turn in trial["turns"]):
+                problems.append(f"{key}: a turn has no {model} model name or token usage")
         except (KeyError, TypeError, ValueError) as exc:
             problems.append(f"{key}: replay failed: {exc}")
             continue

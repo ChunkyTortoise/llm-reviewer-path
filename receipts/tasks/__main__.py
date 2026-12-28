@@ -14,7 +14,7 @@ from pathlib import Path
 
 from receipts.bench.backends import MemoryBackend
 from receipts.bench.cli import dollars, positive, price, replace_block
-from receipts.bench.models import AstraModel, BudgetExceeded
+from receipts.bench.models import ASTRA, SONNET, AstraModel, BudgetExceeded, ClaudeModel
 from receipts.bench.recording import RecordingError, append, open_or_create
 from receipts.tasks import recording as rec
 from receipts.tasks import report as live
@@ -53,9 +53,10 @@ def report() -> str:
 def run(args: argparse.Namespace) -> int:
     path = Path(args.out)
     started = datetime.now(timezone.utc).date().isoformat()
-    header = rec.make_header(effort=args.effort, reps=args.reps, started=started)
+    header = rec.make_header(model=args.model, effort=args.effort, reps=args.reps, started=started)
     # Before the file is made: without an API key this raises, and no recording should start.
-    model = AstraModel(
+    client = ClaudeModel if args.model == SONNET else AstraModel
+    model = client(
         max_usd=args.max_usd,
         effort=args.effort,
         on_usage=lambda usage: append(path, {"billed": usage}),
@@ -82,7 +83,8 @@ def estimate(args: argparse.Namespace) -> int:
     """Price the scripted solutions' conversations."""
     solve = AGENTS["reference"]
     trials = [run_task(t, Script(solve(t)), MemoryBackend(CONTACTS)) for t in TASKS]
-    print(f"{len(rec.plan(args.reps))} trials, {price(INSTRUCTIONS, TOOLS, trials, args.reps)}")
+    cost = price(INSTRUCTIONS, TOOLS, trials, args.reps, args.model)
+    print(f"{len(rec.plan(args.reps))} trials, {cost}")
     return 0
 
 
@@ -123,12 +125,14 @@ def main(argv: Sequence[str] = ()) -> int:
 
     runner = commands.add_parser("run", help="run a live model; costs money")
     runner.add_argument("--max-usd", type=dollars, required=True, help="stop before passing this")
+    runner.add_argument("--model", choices=(ASTRA, SONNET), default=ASTRA)
     runner.add_argument("--reps", type=positive, default=5)
     runner.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
     runner.add_argument("--out", required=True)
     runner.set_defaults(handler=run)
 
     pricing = commands.add_parser("estimate", help="rough cost of a live run; calls nothing")
+    pricing.add_argument("--model", choices=(ASTRA, SONNET), default=ASTRA)
     pricing.add_argument("--reps", type=positive, default=5)
     pricing.set_defaults(handler=estimate)
 

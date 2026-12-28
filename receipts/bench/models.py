@@ -1,8 +1,9 @@
-"""Who drives the tools: GPT-6.3 Astra, a scripted stand-in, or a recording."""
+"""Who drives the tools: a live model, a scripted stand-in, or a recording."""
 
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -11,10 +12,12 @@ from typing import Any, Protocol
 from receipts.bench.scenarios import INSTRUCTIONS, TOOLS, Scenario
 
 ASTRA = "gpt-6.3-astra"
+SONNET = "claude-sonnet-5-6"
 MAX_OUTPUT_TOKENS = 4096
-# USD per million tokens. The list price for input is $8, but cache writes are reported at
-# $10, so all input is counted at $10. The OpenAI dashboard is authoritative.
-INPUT_PRICE, OUTPUT_PRICE = 10.0, 40.0
+# USD per million tokens, input and output. The provider's dashboard is authoritative.
+# Astra: the list price for input is $8, but cache writes are reported at $10, so all input is
+# counted at $10. Sonnet: list prices on 2026-12-28; the client does not use prompt caching.
+PRICES = {ASTRA: (10.0, 40.0), SONNET: (2.0, 10.0)}
 ATTEMPTS = 6
 
 Item = dict[str, Any]
@@ -37,9 +40,10 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
-def cost_usd(usage: dict[str, int]) -> float:
+def cost_usd(usage: dict[str, int], model: str = ASTRA) -> float:
+    input_price, output_price = PRICES[model]
     spent = (
-        usage.get("input_tokens", 0) * INPUT_PRICE + usage.get("output_tokens", 0) * OUTPUT_PRICE
+        usage.get("input_tokens", 0) * input_price + usage.get("output_tokens", 0) * output_price
     )
     return spent / 1_000_000
 
@@ -50,11 +54,13 @@ def _lost_reply(exc: Exception) -> bool:
     return any(kind.__name__ == "APIConnectionError" for kind in type(exc).__mro__)
 
 
-class AstraModel:
-    """GPT-6.3 Astra through the Responses API, with a spending cap checked before each attempt.
+class LiveModel:
+    """A paid model, with a spending cap checked before each attempt.
 
     `on_usage` is told about every attempt that may have been billed, as it happens.
     """
+
+    name: str
 
     def __init__(
         self,
@@ -68,12 +74,7 @@ class AstraModel:
         client: Any = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if client is None:
-            from openai import OpenAI
-
-            # Retries happen below, where each one is checked against the cap.
-            client = OpenAI(max_retries=0, timeout=300.0)
-        self._client = client
+        self._client = self._connect() if client is None else client
         self._effort = effort
         self._instructions, self._tools = instructions, tools
         self._max_usd = max_usd
@@ -86,13 +87,16 @@ class AstraModel:
         prompt_chars = len(json.dumps([self._instructions, self._tools, conversation]))
         ceiling = {"input_tokens": prompt_chars // 2, "output_tokens": MAX_OUTPUT_TOKENS}
         for attempt in range(1, ATTEMPTS + 1):
-            if self.spent_usd + cost_usd(ceiling) > self._max_usd:
+            if self.spent_usd + cost_usd(ceiling, self.name) > self._max_usd:
                 raise BudgetExceeded(
                     f"spent ${self.spent_usd:.2f}; the next call could pass the "
                     f"${self._max_usd:.2f} cap"
                 )
             try:
                 response = self._create(conversation)
+            except KeyboardInterrupt:
+                self._charge(ceiling)  # the call was already sent, so it may be billed
+                raise
             except Exception as exc:
                 lost = _lost_reply(exc)
                 if lost:
@@ -110,13 +114,39 @@ class AstraModel:
                     "output_tokens": response.usage.output_tokens,
                 }
             self._charge(usage)
-            items = [item.model_dump(mode="json", exclude_none=True) for item in response.output]
-            return Turn(items, str(response.status), usage, str(response.model))
+            return self._turn(response, usage)
         raise AssertionError("unreachable")
 
     def _charge(self, usage: Usage) -> None:
-        self.spent_usd += cost_usd(usage)
+        self.spent_usd += cost_usd(usage, self.name)
         self._on_usage(usage)
+
+    # What differs between providers. Retries happen above, where each one is checked against
+    # the cap, so the SDK's own are turned off.
+
+    def _connect(self) -> Any:
+        raise NotImplementedError
+
+    def _create(self, conversation: list[Item]) -> Any:
+        raise NotImplementedError
+
+    def _turn(self, response: Any, usage: Usage) -> Turn:
+        raise NotImplementedError
+
+
+class AstraModel(LiveModel):
+    """GPT-6.3 Astra through the Responses API."""
+
+    name = ASTRA
+
+    def _connect(self) -> Any:
+        from openai import OpenAI
+
+        return OpenAI(max_retries=0, timeout=300.0)
+
+    def _turn(self, response: Any, usage: Usage) -> Turn:
+        items = [item.model_dump(mode="json", exclude_none=True) for item in response.output]
+        return Turn(items, str(response.status), usage, str(response.model))
 
     def _create(self, conversation: list[Item]) -> Any:
         return self._client.responses.create(
@@ -133,7 +163,79 @@ class AstraModel:
         )
 
 
-def call_item(call_id: str, name: str, **arguments: Any) -> Item:
+class ClaudeModel(LiveModel):
+    """Claude Sonnet 5.6 through the Messages API.
+
+    The runner reads turns as Responses items, so each reply is given to it in that form. The
+    reply's own blocks travel along as one `claude_reply` item, because the API wants them back
+    unchanged, thinking included. The recorder drops that item. There is no fallback model:
+    a refusal by the model under test is a result.
+    """
+
+    name = SONNET
+
+    def _connect(self) -> Any:
+        from anthropic import Anthropic
+
+        # Without a key the SDK only fails at the first call, after the recording is started.
+        key = os.environ.get("ANTHROPIC_API_KEY")
+        if not key:
+            raise SystemExit("set ANTHROPIC_API_KEY")
+        return Anthropic(api_key=key, max_retries=0, timeout=300.0)
+
+    def _create(self, conversation: list[Item]) -> Any:
+        return self._client.messages.create(
+            model=SONNET,
+            system=self._instructions,
+            tools=[
+                {
+                    "name": tool["name"],
+                    "description": tool["description"],
+                    "input_schema": tool["parameters"],
+                    "strict": True,
+                }
+                for tool in self._tools
+            ],
+            messages=_as_messages(conversation),
+            output_config={"effort": self._effort},
+            max_tokens=MAX_OUTPUT_TOKENS,
+            tool_choice={"type": "auto", "disable_parallel_tool_use": True},
+        )
+
+    def _turn(self, response: Any, usage: Usage) -> Turn:
+        blocks = [block.model_dump(mode="json", exclude_none=True) for block in response.content]
+        items: list[Item] = [{"type": "claude_reply", "content": blocks}]
+        for block in blocks:
+            if block["type"] == "tool_use":
+                items.append(call_item(block["id"], block["name"], **block["input"]))
+            elif block["type"] == "text":
+                items.append(message_item(block["text"]))
+        finished = response.stop_reason in ("end_turn", "tool_use")
+        status = "completed" if finished else str(response.stop_reason)
+        return Turn(items, status, usage, str(response.model))
+
+
+def _as_messages(conversation: list[Item]) -> list[Item]:
+    messages: list[Item] = []
+    for item in conversation:
+        kind = item.get("type")
+        if kind == "claude_reply":
+            messages.append({"role": "assistant", "content": item["content"]})
+        elif kind == "function_call_output":
+            result = {
+                "type": "tool_result",
+                "tool_use_id": item["call_id"],
+                "content": item["output"],
+            }
+            if messages[-1]["role"] == "assistant":
+                messages.append({"role": "user", "content": []})
+            messages[-1]["content"].append(result)
+        elif "role" in item and kind is None:
+            messages.append(item)
+    return messages
+
+
+def call_item(call_id: str, name: str, /, **arguments: Any) -> Item:
     return {
         "type": "function_call",
         "call_id": call_id,

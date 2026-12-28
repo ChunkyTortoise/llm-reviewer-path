@@ -26,7 +26,6 @@ from receipts.tasks.scripted import AGENTS, Script
 from tests.test_bench import BadRequest, FakeItem
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "results" / f"tasks-{ASTRA}.jsonl"
 BY_REQUEST = {task.request: task for task in TASKS}
 SERVED_AS = f"{ASTRA}-2026-12-01"
 USAGE = {"input_tokens": 1000, "output_tokens": 100}
@@ -434,10 +433,12 @@ def test_the_published_results_match_the_committed_recording(
     start, end = "<!-- tasks-live:start -->\n", "<!-- tasks-live:end -->"
     assert text.count(start) == 1 and text.count(end) == 1
     block = text.split(start)[1].split(end)[0]
-    if not RESULTS.exists():
+    recordings = list((ROOT / "results").glob("tasks-*.jsonl"))
+    if not recordings:
         assert block.startswith("**No model has run ")
         return
-    recording = rec.load(RESULTS)
+    assert len(recordings) == 1  # the pages have room for one
+    recording = rec.load(recordings[0])
     assert rec.verify(recording) == []
     assert block == render(recording)
 
