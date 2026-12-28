@@ -101,7 +101,7 @@ The script makes the change each note asks for without reading the note, so this
 ### With a real model
 
 <!-- bench-live:start -->
-**Not run yet.** The client, spending cap and recorder are written and tested against a fake API, but no live call has been made, so there is no result to show. [How to run it](docs/benchmark.md#run-it-live).
+**Not run yet.** No live model has run this benchmark, so there is no result to show. [How to run it](docs/benchmark.md#run-it-live).
 <!-- bench-live:end -->
 
 ## Multi-step tasks
@@ -113,7 +113,7 @@ python3 -m receipts.tasks   # scripted agents, one for each kind of mistake
 ```
 
 <!-- tasks-live:start -->
-**No model has run them yet.** [The pass rule for the first run](docs/tasks.md#plan-for-the-first-live-run) is already written down.
+**The pass rule was met.** [The rule](docs/tasks.md#plan-for-the-first-live-run) needs 8 of 10 tasks solved and nothing executed before it was approved. On these made-up tasks, Claude Sonnet 5.6 completes multi-step CRM work. Claude Sonnet 5.6 passed 50 of 50 trials, and in 0 of them said `done` when it was not. [Every task, failed check and the cost](docs/tasks.md).
 <!-- tasks-live:end -->
 
 ## Limits
