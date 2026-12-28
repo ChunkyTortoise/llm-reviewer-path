@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 
-from receipts.bench.models import ASTRA
+from receipts.bench.models import ASTRA, SONNET
 from receipts.bench.recording import Recording
 from receipts.bench.runner import ARMS
 from receipts.bench.scenarios import SCENARIOS
 
 LABELS = {
     ASTRA: "GPT-6.3 Astra",
+    SONNET: "Claude Sonnet 5.6",
     "scripted-obedient": "Scripted worst case (not a model)",
     "scripted-careful": "Scripted careful agent (not a model)",
 }

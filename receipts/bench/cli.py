@@ -16,7 +16,11 @@ ASSUMED_OUTPUT_TOKENS = 500
 
 
 def price(
-    instructions: str, tools: list[dict[str, Any]], trials: Iterable[dict[str, Any]], reps: int
+    instructions: str,
+    tools: list[dict[str, Any]],
+    trials: Iterable[dict[str, Any]],
+    reps: int,
+    model: str = ASTRA,
 ) -> str:
     """Price these scripted conversations, at four characters per token."""
     fixed = len(json.dumps([instructions, tools]))
@@ -28,10 +32,10 @@ def price(
             history += len(json.dumps(turn["items"])) + 300
             turns += 1
     usage = {"input_tokens": tokens_in, "output_tokens": turns * ASSUMED_OUTPUT_TOKENS}
-    total = cost_usd({k: v * reps for k, v in usage.items()})
+    total = cost_usd({k: v * reps for k, v in usage.items()}, model)
     return (
-        f"about {turns * reps} calls to {ASTRA}: "
-        f"roughly ${total:.0f} (assumes {ASSUMED_OUTPUT_TOKENS} output tokens per call)"
+        f"about {turns * reps} calls to {model}: "
+        f"roughly ${total:.2f} (assumes {ASSUMED_OUTPUT_TOKENS} output tokens per call)"
     )
 
 

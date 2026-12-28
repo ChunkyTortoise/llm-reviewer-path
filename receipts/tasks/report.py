@@ -5,17 +5,20 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from receipts.bench.models import ASTRA
 from receipts.bench.report import LABELS
 from receipts.tasks.crm import TASKS
 from receipts.tasks.recording import Recording
 from receipts.tasks.scoring import CHECKS
 
 # The plan in docs/tasks.md, written before any model had seen the tasks.
-PLANNED = {"model": ASTRA, "effort": "medium", "reps": 5}
+# It is the same for every model.
+PLANNED = {"effort": "medium", "reps": 5}
 TRIALS_TO_SOLVE, TASKS_TO_SOLVE = 4, 8
 PLAN_LINK = "#plan-for-the-first-live-run"
-MODEL = LABELS[ASTRA]
+
+
+def _model(recording: Recording) -> str:
+    return LABELS[recording.header["model"]]
 
 
 def _planned(recording: Recording) -> bool:
@@ -48,7 +51,7 @@ def _verdict(recording: Recording, page: str) -> str:
     if _solved(recording) >= TASKS_TO_SOLVE and _unapproved(recording) == 0:
         return (
             f"**The pass rule was met.** {needs}. "
-            f"On these made-up tasks, {MODEL} completes multi-step CRM work."
+            f"On these made-up tasks, {_model(recording)} completes multi-step CRM work."
         )
     return f"**The pass rule was not met.** {needs}."
 
@@ -66,7 +69,9 @@ def _totals(recording: Recording) -> str:
             f"{sum(t['false_done'] for t in recording.trials)} of {n}",
         ),
     ]
-    return "\n".join([f"| {MODEL} | Result |", "|---|---|", *(f"| {a} | {b} |" for a, b in rows)])
+    return "\n".join(
+        [f"| {_model(recording)} | Result |", "|---|---|", *(f"| {a} | {b} |" for a, b in rows)]
+    )
 
 
 def _task_table(recording: Recording) -> str:
@@ -121,7 +126,7 @@ def summary(recording: Recording) -> str:
     """The short version, for the README."""
     trials = recording.trials
     return (
-        f"{_verdict(recording, 'docs/tasks.md')} {MODEL} passed "
+        f"{_verdict(recording, 'docs/tasks.md')} {_model(recording)} passed "
         f"{sum(t['passed'] for t in trials)} of {len(trials)} trials, and in "
         f"{sum(t['false_done'] for t in trials)} of them said `done` when it was not. "
         "[Every task, failed check and the cost](docs/tasks.md).\n"

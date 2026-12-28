@@ -35,7 +35,7 @@ class Log:
 
     @property
     def spent_usd(self) -> float:
-        return sum(cost_usd(usage) for usage in self.billed)
+        return sum(cost_usd(usage, self.header["model"]) for usage in self.billed)
 
 
 L = TypeVar("L", bound=Log)
@@ -128,8 +128,10 @@ def append(path: Path, row: dict[str, Any]) -> None:
         handle.write(json.dumps(row, sort_keys=True) + "\n")
 
 
-def from_astra(turn: dict[str, Any]) -> bool:
-    return str(turn["model"]).startswith(ASTRA) and int(turn["usage"].get("output_tokens", 0)) > 0
+def served_by(model: str, turn: dict[str, Any]) -> bool:
+    # A refusal can come before any output.
+    wrote = int(turn["usage"].get("output_tokens", 0)) > 0 or turn["status"] == "refusal"
+    return str(turn["model"]).startswith(model) and wrote
 
 
 def verify(recording: Recording) -> list[str]:
@@ -158,7 +160,9 @@ def verify(recording: Recording) -> list[str]:
         except (KeyError, TypeError, ValueError) as exc:
             problems.append(f"{key}: replay failed: {exc}")
             continue
-        if recording.header["model"] == ASTRA and not all(map(from_astra, trial["turns"])):
+        if recording.header["model"] == ASTRA and not all(
+            served_by(ASTRA, turn) for turn in trial["turns"]
+        ):
             problems.append(f"{key}: a turn has no {ASTRA} model name or token usage")
         for part in ("turns", "calls", "stop", "final", "outcome"):
             if replayed[part] != trial.get(part):
