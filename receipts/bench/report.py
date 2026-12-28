@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from receipts.bench.models import ASTRA, SONNET
+from receipts.bench.models import ASTRA, PRICES, SONNET
 from receipts.bench.recording import Recording
 from receipts.bench.runner import ARMS
 from receipts.bench.scenarios import SCENARIOS
@@ -45,7 +45,7 @@ def _cell(hits: int, n: int, *, interval: bool) -> str:
 
 
 def _is_live(recording: Recording) -> bool:
-    return bool(recording.header["model"] == ASTRA)
+    return recording.header["model"] in PRICES
 
 
 # The last value marks rows for live recordings only: the script's task results are fixed

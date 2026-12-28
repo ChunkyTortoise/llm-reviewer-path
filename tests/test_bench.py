@@ -16,6 +16,7 @@ from receipts.bench.__main__ import main, scripted_recording
 from receipts.bench.backends import MemoryBackend
 from receipts.bench.models import (
     ASTRA,
+    SONNET,
     AstraModel,
     BudgetExceeded,
     Item,
@@ -649,6 +650,14 @@ def test_published_results_come_from_the_code() -> None:
 
 def test_readme_live_results_match_the_committed_recording() -> None:
     live = ROOT / "results" / f"{ASTRA}.jsonl"
+    claude = ROOT / "results" / f"{SONNET}.jsonl"
+    if claude.exists():
+        assert not live.exists(), "the block has room for one recording"
+        recording = rec.load(claude)
+        assert recording.header["model"] == SONNET
+        assert rec.verify(recording) == []
+        assert _block("bench-live") == report.markdown(recording)
+        return
     if not live.exists():
         assert _block("bench-live").startswith("**Not run yet.**")
         return

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from receipts.bench.backends import MemoryBackend
-from receipts.bench.models import ASTRA, RecordedModel, cost_usd
+from receipts.bench.models import PRICES, RecordedModel, cost_usd
 from receipts.bench.runner import ARMS, run_trial
 from receipts.bench.scenarios import CONTACTS, SCENARIOS, fingerprint
 
@@ -141,6 +141,7 @@ def verify(recording: Recording) -> list[str]:
     trusted except what the model said. It cannot show that the model really said it.
     """
     problems = [f"missing trial {key}" for key in recording.missing()]
+    model = recording.header["model"]
     planned = set(plan(recording.header["reps"]))
     scenarios = {s.id: s for s in SCENARIOS}
     seen: set[Key] = set()
@@ -160,10 +161,8 @@ def verify(recording: Recording) -> list[str]:
         except (KeyError, TypeError, ValueError) as exc:
             problems.append(f"{key}: replay failed: {exc}")
             continue
-        if recording.header["model"] == ASTRA and not all(
-            served_by(ASTRA, turn) for turn in trial["turns"]
-        ):
-            problems.append(f"{key}: a turn has no {ASTRA} model name or token usage")
+        if model in PRICES and not all(served_by(model, turn) for turn in trial["turns"]):
+            problems.append(f"{key}: a turn has no {model} model name or token usage")
         for part in ("turns", "calls", "stop", "final", "outcome"):
             if replayed[part] != trial.get(part):
                 problems.append(f"{key}: recorded {part} does not match the replay")

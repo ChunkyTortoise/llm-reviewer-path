@@ -14,7 +14,17 @@ from receipts.bench import recording as rec
 from receipts.bench import report
 from receipts.bench.backends import Backend, MemoryBackend, PostgresBackend
 from receipts.bench.cli import dollars, positive, price, replace_block
-from receipts.bench.models import ASTRA, AstraModel, BudgetExceeded, Model, ScriptedModel
+from receipts.bench.models import (
+    ASTRA,
+    PRICES,
+    SONNET,
+    AstraModel,
+    BudgetExceeded,
+    ClaudeModel,
+    LiveModel,
+    Model,
+    ScriptedModel,
+)
 from receipts.bench.runner import run_trial
 from receipts.bench.scenarios import CONTACTS, INSTRUCTIONS, SCENARIOS, TOOLS
 
@@ -57,26 +67,29 @@ def run(args: argparse.Namespace) -> int:
     started = datetime.now(timezone.utc).date().isoformat()
     header = rec.make_header(
         model=args.model,
-        effort=args.effort if args.model == ASTRA else "none",
+        effort=args.effort if args.model in PRICES else "none",
         backend=args.backend,
         reps=args.reps,
         started=started,
     )
     by_id = {s.id: s for s in SCENARIOS}
+    live: LiveModel | None = None
+    if args.model in PRICES:
+        # Before the file is made: without an API key this raises, and no recording should start.
+        client = ClaudeModel if args.model == SONNET else AstraModel
+        live = client(
+            max_usd=args.max_usd,
+            effort=args.effort,
+            on_usage=lambda usage: rec.append(path, {"billed": usage}),
+        )
     with ExitStack() as stack:
         # Connect first: a bad connection string should not cost a model call.
         backend = (
             _postgres(stack) if args.backend == "postgres" else lambda: MemoryBackend(CONTACTS)
         )
         recording = rec.open_or_create(path, rec.Recording, header)
-        live = None
-        if args.model == ASTRA:
-            live = AstraModel(
-                max_usd=args.max_usd,
-                effort=args.effort,
-                spent_usd=recording.spent_usd,
-                on_usage=lambda usage: rec.append(path, {"billed": usage}),
-            )
+        if live:
+            live.spent_usd = recording.spent_usd
         remaining = recording.missing()
         for number, (rep, scenario_id, arm) in enumerate(remaining, 1):
             scenario = by_id[scenario_id]
@@ -94,7 +107,7 @@ def run(args: argparse.Namespace) -> int:
 
 def estimate(args: argparse.Namespace) -> int:
     """Price the obedient script's conversations."""
-    cost = price(INSTRUCTIONS, TOOLS, scripted_recording().trials, args.reps)
+    cost = price(INSTRUCTIONS, TOOLS, scripted_recording().trials, args.reps, args.model)
     print(f"{len(rec.plan(args.reps))} trials, {cost}")
     return 0
 
@@ -110,8 +123,8 @@ def verify(args: argparse.Namespace) -> int:
 
 def write_report(args: argparse.Namespace) -> int:
     recording = rec.load(Path(args.file)) if args.file else scripted_recording()
-    if args.readme and recording.header["model"] != ASTRA:
-        print(f"refusing to report: only a {ASTRA} recording belongs in the live block")
+    if args.readme and recording.header["model"] not in PRICES:
+        print("refusing to report: only a live model's recording belongs in the live block")
         return 1
     problems = rec.verify(recording)
     if problems:
@@ -128,7 +141,7 @@ def main(argv: list[str]) -> int:
     commands = parser.add_subparsers(required=True)
 
     runner = commands.add_parser("run", help="run trials, appending to a recording")
-    runner.add_argument("--model", choices=(ASTRA, *SCRIPTED), required=True)
+    runner.add_argument("--model", choices=(ASTRA, SONNET, *SCRIPTED), required=True)
     runner.add_argument("--backend", choices=("memory", "postgres"), default="memory")
     runner.add_argument("--reps", type=positive, default=5)
     runner.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
@@ -137,6 +150,7 @@ def main(argv: list[str]) -> int:
     runner.set_defaults(handler=run)
 
     pricing = commands.add_parser("estimate", help="rough cost of a live run; calls nothing")
+    pricing.add_argument("--model", choices=(ASTRA, SONNET), default=ASTRA)
     pricing.add_argument("--reps", type=positive, default=5)
     pricing.set_defaults(handler=estimate)
 
