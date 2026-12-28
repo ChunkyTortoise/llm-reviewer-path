@@ -175,12 +175,12 @@ class ClaudeModel(LiveModel):
     name = SONNET
 
     def _connect(self) -> Any:
-        from anthropic import Anthropic
-
         # Without a key the SDK only fails at the first call, after the recording is started.
         key = os.environ.get("ANTHROPIC_API_KEY")
         if not key:
             raise SystemExit("set ANTHROPIC_API_KEY")
+        from anthropic import Anthropic
+
         return Anthropic(api_key=key, max_retries=0, timeout=300.0)
 
     def _create(self, conversation: list[Item]) -> Any:
