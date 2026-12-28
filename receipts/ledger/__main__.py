@@ -14,11 +14,11 @@ from typing import Any
 
 from receipts.ledger.client import ApproverLedger
 
-LIMIT = 200  # characters of one value or request; longer ones cannot be approved here
+LIMIT = 200  # characters of one value; longer ones cannot be approved here
 SHOWN = 200  # proposals in one run, the most the ledger returns
 
 
-def _safe(value: object) -> str:
+def _safe(value: object, limit: int | None = LIMIT) -> str:
     """Show plain ASCII as it is and escape the rest.
 
     An allow list, because Unicode has thousands of characters that draw nothing or pass for
@@ -26,23 +26,26 @@ def _safe(value: object) -> str:
     """
     text = "".join(
         c if " " <= c <= "~" and c != "\\" else c.encode("unicode_escape").decode()
-        for c in str(value)[:LIMIT]
+        for c in str(value)[:limit]
     )
     # A long run of spaces wraps onto a new line, where the rest can pose as our output.
     return re.sub(" {2,}", lambda run: "\\x20" * len(run[0]), text)
 
 
-def _quoted(value: object) -> str:
+def _quoted(value: object, limit: int | None = LIMIT) -> str:
     text = str(value)
-    shown = '"' + _safe(text).replace('"', '\\"') + '"'
-    return shown if len(text) <= LIMIT else f"{shown} CUT, {len(text)} characters"
+    shown = '"' + _safe(text, limit).replace('"', '\\"') + '"'
+    cut = limit is not None and len(text) > limit
+    return f"{shown} CUT, {len(text)} characters" if cut else shown
 
 
 def _show(proposal: dict[str, Any]) -> None:
     print(f"\n{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")
     if request := proposal.get("request"):  # no such key before the database is upgraded
         by, at = _safe(request["recorded_by"]), _safe(request["recorded_at"])
-        print(f"  request recorded by {by} at {at}: {_quoted(request['text'])}")
+        # Never cut: the database bounds its size, and leaving it out must not be easier.
+        text = _quoted(request["text"], limit=None)
+        print(f"  request recorded by {by} at {at}: {text}")
     else:
         print("  no user request on record")
     for name, new in proposal["patch"].items():
@@ -62,8 +65,6 @@ def review(approver: ApproverLedger, ask: Callable[[str], str] = input) -> None:
         values = [
             v for name, new in proposal["patch"].items() for v in (proposal["current"][name], new)
         ]
-        if request := proposal.get("request"):
-            values.append(request["text"])
         if proposal["approved_until"]:
             yes = "withdraw"
         elif all(len(str(v)) <= LIMIT for v in values):

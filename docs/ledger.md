@@ -44,7 +44,7 @@ ada  proposed by crm_agent
 approve / reject / skip?
 ```
 
-Requests and values are untrusted text, so they are quoted, and everything but plain ASCII is escaped, along with runs of spaces. An accented letter therefore prints as a code: `Jos\xe9`. A request or value of more than 200 characters is cut and cannot be approved here. Only the whole word counts, anything else skips, and there is no "approve all".
+Requests and values are untrusted text, so they are quoted, and everything but plain ASCII is escaped, along with runs of spaces. An accented letter therefore prints as a code: `Jos\xe9`. A request is always shown in full. A value of more than 200 characters is cut and cannot be approved here. Only the whole word counts, anything else skips, and there is no "approve all".
 
 ## Design decisions
 
