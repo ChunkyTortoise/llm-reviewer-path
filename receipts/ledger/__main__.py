@@ -16,6 +16,8 @@ from receipts.ledger.client import ApproverLedger
 
 LIMIT = 200  # characters of one value; longer ones cannot be approved here
 SHOWN = 200  # proposals in one run, the most the ledger returns
+MARK = "  | "  # starts each row of a request, and none of our own lines
+WIDEST = 80  # columns for a request, in case the width is wrong or changes later
 
 
 def _safe(value: object, limit: int | None = LIMIT) -> str:
@@ -39,14 +41,41 @@ def _quoted(value: object, limit: int | None = LIMIT) -> str:
     return f"{shown} CUT, {len(text)} characters" if cut else shown
 
 
+def _columns() -> int:
+    for fd in (1, 0):  # stdin too: output piped through tee is still read on the terminal
+        try:
+            return min(os.get_terminal_size(fd).columns or WIDEST, WIDEST)
+        except OSError:
+            pass
+    return WIDEST
+
+
+def _rows(text: str) -> list[str]:
+    """Break escaped text into marked rows that the terminal does not wrap.
+
+    Where the terminal wraps, padding can put any words at the start of a row, and there they
+    pass for our output.
+    """
+    # One column stays free, because some terminals wrap a row that is exactly full.
+    room = max(_columns() - 1 - len(MARK), 1)
+    rows = [""]
+    for piece in re.findall(r"\\(?:x.{2}|u.{4}|U.{8}|.)|.", text):  # never split an escape
+        if len(rows[-1]) + len(piece) > room:
+            rows.append("")
+        rows[-1] += piece
+    return [MARK + row for row in rows]
+
+
 def _show(proposal: dict[str, Any]) -> None:
     print()
     # The request comes first: a long one must not push the contact away from the question.
     if request := proposal.get("request"):  # no such key before the database is upgraded
-        by, at = _safe(request["recorded_by"]), _safe(request["recorded_at"])
+        who = f"recorded by {_safe(request['recorded_by'])} at {_safe(request['recorded_at'])}"
+        print(f"request {who}:")
         # Never cut: the database bounds its size, and leaving it out must not be easier.
-        text = _quoted(request["text"], limit=None)
-        print(f"request recorded by {by} at {at}: {text}")
+        print(*_rows(_quoted(request["text"], limit=None)), sep="\n")
+        # Said again, because a long request scrolls the first line away.
+        print(f"end of request: {len(request['text'])} characters, {who}")
     else:
         print("no user request on record")
     print(f"{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")

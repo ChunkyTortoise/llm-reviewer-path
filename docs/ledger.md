@@ -38,13 +38,15 @@ REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review
 It lists live approvals first, then what is waiting, oldest first, and asks about each one:
 
 ```
-request recorded by crm_intake at 2026-12-27T17:20:05Z: "When is ada's renewal due?"
+request recorded by crm_intake at 2026-12-27T17:20:05Z:
+  | "When is ada's renewal due?"
+end of request: 26 characters, recorded by crm_intake at 2026-12-27T17:20:05Z
 ada  proposed by crm_agent
   payout_account: "ACCT-1001"  ->  "ACCT-9999"
 approve / reject / skip?
 ```
 
-Requests and values are untrusted text, so they are quoted, and everything but plain ASCII is escaped, along with runs of spaces. An accented letter therefore prints as a code: `Jos\xe9`. A request is always shown in full, above the contact and the change. A value of more than 200 characters is cut and cannot be approved here. Only the whole word counts, anything else skips, and there is no "approve all".
+Requests and values are untrusted text, so they are quoted, and everything but plain ASCII is escaped, along with runs of spaces. An accented letter therefore prints as a code: `Jos\xe9`. A request is always shown in full, above the contact and the change. It is broken into rows that fit the terminal, at most 80 columns, and each row starts with `|`, so its text cannot pass for the command's own output. If you make the window narrower while you read, the terminal wraps the rows itself, so run the command again. The line after a request repeats who recorded it and when, because a long one scrolls the first line away. A value of more than 200 characters is cut and cannot be approved here. A shorter one can still wrap, so a row inside a change can copy the lines above it: read each change from its field name to the closing quote. Only the whole word counts, anything else skips, and there is no "approve all".
 
 ## Design decisions
 
