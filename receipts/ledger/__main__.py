@@ -1,7 +1,8 @@
 """Review waiting proposals in a terminal: python -m receipts.ledger review [proposal-id].
 
-Connects with REVIEWER_APPROVER_URL. Requests, contact values and patches are untrusted text,
-so they are printed quoted and escaped. Any answer that is not a whole word skips.
+Connects with REVIEWER_APPROVER_URL. Requests, contacts, patches and login names are untrusted
+text, so they are printed quoted and escaped, in marked rows. Any answer that is not a whole word
+skips.
 """
 
 from __future__ import annotations
@@ -15,9 +16,9 @@ from typing import Any
 
 from receipts.ledger.client import ApproverLedger
 
-LIMIT = 200  # characters of one value; longer ones cannot be approved here
+LIMIT = 200  # characters of one value or name; longer ones cannot be approved here
 SHOWN = 200  # proposals in one run, the most the ledger returns
-MARK = "  | "  # starts each row of a request or a change, and none of our own lines
+MARK = "  | "  # starts each row of untrusted text, and none of our own lines
 WIDEST = 80  # columns for marked rows, in case the width is wrong or changes later
 
 
@@ -71,21 +72,25 @@ def _show(proposal: dict[str, Any]) -> None:
     print()
     # The request comes first: a long one must not push the contact away from the question.
     if request := proposal.get("request"):  # no such key before the database is upgraded
-        who = f"recorded by {_safe(request['recorded_by'])} at {_safe(request['recorded_at'])}"
-        print(f"request {who}:")
+        print("request:")
         # Never cut: the database bounds its size, and leaving it out must not be easier.
         print(*_rows(_quoted(request["text"], limit=None)), sep="\n")
-        # Said again, because a long request scrolls the first line away.
-        print(f"end of request: {len(request['text'])} characters, {who}")
+        # Below the request, because a long one scrolls its first line away.
+        print(f"end of request: {len(request['text'])} characters, recorded by:")
+        who = f"{_quoted(request['recorded_by'])} at {_safe(request['recorded_at'])}"
+        print(*_rows(who), sep="\n")
     else:
         print("!! no request cited: there is no user request on record for this change")
-    print(f"{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")
+    # Names can be long enough to wrap, so none of them shares a row with our own words. They are
+    # quoted, so that a space at the end shows and a name cannot pass for part of a change.
+    print("contact:", *_rows(_quoted(proposal["contact"])), sep="\n")
+    print("proposed by:", *_rows(_quoted(proposal["proposed_by"])), sep="\n")
     changes = proposal["patch"].items()
     for number, (name, new) in enumerate(changes, 1):
         # A wrapped value can copy the start of a change, so each one opens with our own line.
         print(f"change {number} of {len(changes)}:")
         old = proposal["current"][name]
-        print(*_rows(f"{_safe(name)}: {_quoted(old)}  ->  {_quoted(new)}"), sep="\n")
+        print(*_rows(f"{_quoted(name)}: {_quoted(old)}  ->  {_quoted(new)}"), sep="\n")
     if proposal["approved_until"]:
         print(f"  approved until {proposal['approved_until']}, not written yet")
 
@@ -98,10 +103,10 @@ def _decide(
 ) -> None:
     """Show one proposal and act on the answer, if it is one of `choices` or "reject"."""
     _show(proposal)
-    values = [
-        v for name, new in proposal["patch"].items() for v in (proposal["current"][name], new)
-    ]
-    if "approve" in choices and any(len(str(v)) > LIMIT for v in values):
+    shown = [proposal["contact"]]  # all that _show cuts at LIMIT
+    for name, new in proposal["patch"].items():
+        shown += [name, proposal["current"][name], new]
+    if "approve" in choices and any(len(str(v)) > LIMIT for v in shown):
         choices = [choice for choice in choices if choice != "approve"]
         print("  too long to show in full, so it cannot be approved here")
     answer = ask(" / ".join([*choices, "reject", "skip? "])).strip().lower()
