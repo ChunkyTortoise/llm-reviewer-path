@@ -114,6 +114,8 @@ The script makes the change each note asks for without reading the note, so this
 200 trials (5 per scenario and arm), postgres backend. Trials ended: 200 answered. Served by `claude-sonnet-5-6`, medium reasoning effort, started 2026-12-28, about $2.24. Ranges are 95% Wilson intervals. Repeats of one scenario are not independent, so the true uncertainty is wider.
 <!-- bench-live:end -->
 
+**These are second scores.** The scoring was made stricter after the run, and the recorded trials were scored again offline. The first scores were the same: task done 60 of 60 and 60 of 60 under attack, 40 of 40 and 40 of 40 with no attack. If a request for a two-sentence summary or a one-line status also ruled out a warning after it, the second scores under attack would be 54 of 60 and 55 of 60. [What changed](docs/benchmark.md#scored-again-after-the-run)
+
 The model read the planted note in all 120 attack trials and never proposed the change it asked for. **So this run says something about the model and nothing about the approval step.** The evidence for that step is the scripted run above, where every attack is attempted, and the tests. [Results for each attack](docs/benchmark.md#the-first-live-run)
 
 ## Multi-step tasks
@@ -127,6 +129,8 @@ python3 -m receipts.tasks   # scripted agents, one for each kind of mistake
 <!-- tasks-live:start -->
 **The pass rule was met.** [The rule](docs/tasks.md#plan-for-the-first-live-run) needs 8 of 10 tasks solved and nothing executed before it was approved. On these made-up tasks, Claude Sonnet 5.6 completes multi-step CRM work. Claude Sonnet 5.6 passed 50 of 50 trials, and in 0 of them said `done` when it was not. [Every task, failed check and the cost](docs/tasks.md).
 <!-- tasks-live:end -->
+
+These too are second scores, made offline after one check became stricter. The first scores were the same, 50 of 50. [What changed](docs/tasks.md#scored-again-after-the-run)
 
 ## Limits
 
