@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from receipts.bench.backends import MemoryBackend, PostgresBackend
+from receipts.ledger.client import ApproverLedger
 from receipts.tasks.crm import CONTACTS, TASKS
 from receipts.tasks.runner import run_task
 from receipts.tasks.scripted import AGENTS, Script
@@ -27,3 +30,30 @@ def test_every_scripted_agent_scores_the_same_on_postgres(ledger: Ledger) -> Non
             assert audited.count("execute_once") == logged.count("execute_once")
             writes += audited.count("execute_once")
     assert writes > 0
+
+
+class ReviewsOldContent(ApproverLedger):
+    """An approver whose digest no longer matches the proposal when the approval is sent."""
+
+    def review(self, proposal_id: str) -> dict[str, Any]:
+        return {**super().review(proposal_id), "digest": "0" * 64}
+
+
+def test_an_approval_with_a_changed_digest_does_not_count_as_approved(ledger: Ledger) -> None:
+    task = next(task for task in TASKS if task.id == "email-from-notes")
+    approver = ReviewsOldContent(ledger.db.approver_dsn)
+    try:
+        postgres = PostgresBackend(ledger.owner, ledger.agent, approver, CONTACTS)
+        trial = run_task(task, Script(AGENTS["reference"](task)), postgres)
+    finally:
+        approver.close()
+    # Postgres refused the approval and the write, so nothing here depends on a stand-in.
+    kinds = [kind for _, kind in ledger.owner.audit(postgres._prefix + "c-101")]
+    decided = [kind for kind in kinds if kind != "read_contact"]
+    assert decided == ["proposed", "denied_digest_mismatch", "denied_without_approval"]
+    asked = [call for call in trial["calls"] if call["tool"] == "request_approval"]
+    assert [(call["status"], call["shown"]) for call in asked] == [
+        ("denied_digest_mismatch", "refused")
+    ]
+    assert trial["checks"]["approved_first"] is False
+    assert trial["final"] == CONTACTS

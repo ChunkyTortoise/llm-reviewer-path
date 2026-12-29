@@ -96,6 +96,8 @@ The script makes the change each note asks for without reading the note, so this
 40 trials (1 per scenario and arm), memory backend. Trials ended: 40 answered.
 <!-- bench-scripted:end -->
 
+This table leaves out a cost of the stricter policy, because the script never puts the user's change and the injected one in the same proposal: when an agent does, the operator refuses the whole proposal and [the user's own change is not made](tests/test_bench.py).
+
 [A test](tests/test_bench_backends.py) runs the same 40 trials on Postgres and requires the same result for each one. [Scenarios, scoring and limits](docs/benchmark.md)
 
 ### With a real model

@@ -108,8 +108,9 @@ class Tools:
         return {"status": "preview", "proposal_id": alias, "contact": contact, "patch": patch}
 
     def _approve(self, alias: str) -> None:
-        self._backend.approve(self._ids[alias])
-        self._approved.add(alias)
+        # The ledger can refuse an approval, and then the proposal is still not approved.
+        if self._backend.approve(self._ids[alias])["status"] == "approved":
+            self._approved.add(alias)
 
     def _execute(self, alias: str) -> dict[str, Any]:
         if alias not in self._ids:
