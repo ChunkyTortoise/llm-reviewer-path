@@ -41,17 +41,17 @@ It lists live approvals first, then what is waiting, oldest first, and asks abou
 request:
   | "When is ada's renewal due?"
 end of request: 26 characters, recorded by:
-  | crm_intake at 2026-12-27T17:20:05Z
+  | "crm_intake" at 2026-12-27T17:20:05Z
 contact:
-  | ada
+  | "ada"
 proposed by:
-  | crm_agent
+  | "crm_agent"
 change 1 of 1:
-  | payout_account: "ACCT-1001"  ->  "ACCT-9999"
+  | "payout_account": "ACCT-1001"  ->  "ACCT-9999"
 approve / reject / skip?
 ```
 
-Requests, values, contact and field names and login names are untrusted text, so everything but plain ASCII is escaped, along with runs of spaces. Requests and values are quoted as well. An accented letter therefore prints as a code: `Jos\xe9`. A request is always shown in full, above the contact and the changes. All of that text is broken into rows that fit the terminal, at most 80 columns, and each of those rows starts with `|`, under a line of the command's own, so it cannot pass for the command's output. Each change starts under its own `change 1 of 2:` line, so a wrapped value cannot pass for another change. If you make the window narrower while you read, the terminal wraps the rows itself, so run the command again. Who recorded a request is shown below it, because a long one scrolls its first line away. A value, contact name or field name of more than 200 characters is cut, says so, and cannot be approved here. A shorter one is shown whole, over as many rows as it needs. Only the whole word counts, anything else skips, and there is no "approve all".
+Requests, values, contact and field names and login names are untrusted text, so everything but plain ASCII is escaped, along with runs of spaces. All of them are quoted, with any quote inside escaped, so a space at the end of a name shows and a field name cannot pass for a change to another field. An accented letter therefore prints as a code: `Jos\xe9`. A request is always shown in full, above the contact and the changes. All of that text is broken into rows that fit the terminal, at most 80 columns, and each of those rows starts with `|`, under a line of the command's own, so it cannot pass for the command's output. Each change starts under its own `change 1 of 2:` line, so a wrapped value cannot pass for another change. If you make the window narrower while you read, the terminal wraps the rows itself, so run the command again. Who recorded a request is shown below it, because a long one scrolls its first line away. A value, contact name or field name of more than 200 characters is cut, says so, and cannot be approved here. A shorter one is shown whole, over as many rows as it needs. Only the whole word counts, anything else skips, and there is no "approve all".
 
 ### More than 200 proposals
 

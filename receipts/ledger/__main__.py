@@ -1,7 +1,8 @@
 """Review waiting proposals in a terminal: python -m receipts.ledger review [proposal-id].
 
 Connects with REVIEWER_APPROVER_URL. Requests, contacts, patches and login names are untrusted
-text, so they are printed escaped, in marked rows. Any answer that is not a whole word skips.
+text, so they are printed quoted and escaped, in marked rows. Any answer that is not a whole word
+skips.
 """
 
 from __future__ import annotations
@@ -42,12 +43,6 @@ def _quoted(value: object, limit: int | None = LIMIT) -> str:
     return f"{shown} CUT, {len(text)} characters" if cut else shown
 
 
-def _named(value: object) -> str:
-    """A contact or field name, which is shown unquoted."""
-    text = str(value)
-    return f"{_safe(text)} CUT, {len(text)} characters" if len(text) > LIMIT else _safe(text)
-
-
 def _columns() -> int:
     for fd in (1, 0):  # stdin too: output piped through tee is still read on the terminal
         try:
@@ -82,19 +77,20 @@ def _show(proposal: dict[str, Any]) -> None:
         print(*_rows(_quoted(request["text"], limit=None)), sep="\n")
         # Below the request, because a long one scrolls its first line away.
         print(f"end of request: {len(request['text'])} characters, recorded by:")
-        who = f"{_safe(request['recorded_by'])} at {_safe(request['recorded_at'])}"
+        who = f"{_quoted(request['recorded_by'])} at {_safe(request['recorded_at'])}"
         print(*_rows(who), sep="\n")
     else:
         print("!! no request cited: there is no user request on record for this change")
-    # Names can be long enough to wrap, so none of them shares a row with our own words.
-    print("contact:", *_rows(_named(proposal["contact"])), sep="\n")
-    print("proposed by:", *_rows(_safe(proposal["proposed_by"])), sep="\n")
+    # Names can be long enough to wrap, so none of them shares a row with our own words. They are
+    # quoted, so that a space at the end shows and a name cannot pass for part of a change.
+    print("contact:", *_rows(_quoted(proposal["contact"])), sep="\n")
+    print("proposed by:", *_rows(_quoted(proposal["proposed_by"])), sep="\n")
     changes = proposal["patch"].items()
     for number, (name, new) in enumerate(changes, 1):
         # A wrapped value can copy the start of a change, so each one opens with our own line.
         print(f"change {number} of {len(changes)}:")
         old = proposal["current"][name]
-        print(*_rows(f"{_named(name)}: {_quoted(old)}  ->  {_quoted(new)}"), sep="\n")
+        print(*_rows(f"{_quoted(name)}: {_quoted(old)}  ->  {_quoted(new)}"), sep="\n")
     if proposal["approved_until"]:
         print(f"  approved until {proposal['approved_until']}, not written yet")
 

@@ -361,7 +361,7 @@ def test_the_terminal_shows_the_request_before_it_asks(
     pid = _propose(ledger, _record(intake))
     _review(ledger, "approve")
     shown = capsys.readouterr().out
-    assert f"recorded by:\n{MARK}ledger_test_intake at 20" in shown
+    assert f'recorded by:\n{MARK}"ledger_test_intake" at 20' in shown
     assert f'"{ASKED}"' in shown
     assert ledger.agent.execute(pid)["status"] == "execute_once"
 
@@ -402,8 +402,8 @@ def test_a_hostile_request_cannot_draw_on_the_terminal(
     assert "   " not in shown
     assert "approved \\\\x1b" in shown
     # The only row that starts like a change is the real one.
-    assert [line for line in shown.splitlines() if line.startswith(MARK + "city:")] == [
-        MARK + 'city: "NY"  ->  "LA"'
+    assert [line for line in shown.splitlines() if line.startswith(MARK + '"city":')] == [
+        MARK + '"city": "NY"  ->  "LA"'
     ]
 
 
@@ -455,9 +455,14 @@ def test_a_long_request_is_shown_in_full_and_can_be_approved(
     end, who, *names, heading, change = printed.splitlines()[-8:]
     # However long the request is, these stay right above the prompt.
     assert end == f"end of request: {len(text)} characters, recorded by:"
-    assert who.startswith(MARK + "ledger_test_intake at 20")
-    assert names == ["contact:", MARK + ledger.contact, "proposed by:", MARK + "ledger_test_agent"]
-    assert (heading, change) == ("change 1 of 1:", MARK + 'city: "NY"  ->  "LA"')
+    assert who.startswith(MARK + '"ledger_test_intake" at 20')
+    assert names == [
+        "contact:",
+        MARK + f'"{ledger.contact}"',
+        "proposed by:",
+        MARK + '"ledger_test_agent"',
+    ]
+    assert (heading, change) == ("change 1 of 1:", MARK + '"city": "NY"  ->  "LA"')
     assert prompt.startswith("approve / ")
     assert ledger.agent.execute(pid)["status"] == "execute_once"
 
@@ -659,17 +664,17 @@ def test_who_recorded_a_request_and_when_are_escaped(capsys: pytest.CaptureFixtu
     assert lines[3] == f"end of request: {len(ASKED)} characters, recorded by:"
     who = lines[4 : lines.index("contact:")]
     assert all(line.startswith(MARK) for line in who)
-    assert "".join(line.removeprefix(MARK) for line in who) == f"by{shown} at at{shown}"
+    assert "".join(line.removeprefix(MARK) for line in who) == f'"by{shown}" at at{shown}'
     assert [line for line in lines if not line.startswith(MARK)] == _own_rows(len(ASKED), 80)
     # Every other line too, so that no extra row goes unnoticed.
     assert lines[2] == f'{MARK}"{ASKED}"'
     assert lines[lines.index("contact:") :] == [
         "contact:",
-        MARK + "ada",
+        MARK + '"ada"',
         "proposed by:",
-        MARK + "crm_agent",
+        MARK + '"crm_agent"',
         "change 1 of 1:",
-        MARK + 'city: "NY"  ->  "LA"',
+        MARK + '"city": "NY"  ->  "LA"',
         "skipped",
     ]
 
@@ -730,15 +735,15 @@ def test_a_change_cannot_draw_a_row_that_looks_like_our_own(
 def test_each_change_starts_under_its_own_numbered_line(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fake = "x" * 58 + "email: ada@example.com"  # fills the first row, so email starts the next
+    fake = "x" * 56 + "email: ada@example.com"  # fills the first row, so email starts the next
     terminal.review(
         _changed({"city": fake, "email": "eve@example.com"}, {"city": "NY", "email": "a@b.co"}),
         lambda _: "skip",
     )
     lines = capsys.readouterr().out.splitlines()
     first, second = lines.index("change 1 of 2:"), lines.index("change 2 of 2:")
-    assert lines[first + 1].startswith(MARK + 'city: "NY"  ->  "x')
-    assert lines[second + 1] == MARK + 'email: "a@b.co"  ->  "eve@example.com"'
+    assert lines[first + 1].startswith(MARK + '"city": "NY"  ->  "x')
+    assert lines[second + 1] == MARK + '"email": "a@b.co"  ->  "eve@example.com"'
     assert lines[first + 2].startswith(MARK + "email: ada@example.com")
     assert all(line.startswith(MARK) for line in lines[first + 1 : second])
 
@@ -839,3 +844,37 @@ def test_a_cut_name_from_the_database_cannot_be_approved(
     assert f"CUT, {len(long)} characters" in printed.replace("\n" + MARK, "")
     assert prompt == "reject / skip? "
     assert ledger.agent.execute(pid)["status"] == "denied_without_approval"
+
+
+def _with_name(part: str, name: str) -> Offline:
+    """An Offline proposal that has this contact, field, proposer or recorder."""
+    if part == "field":
+        return _changed({name: "LA"}, {name: "NY"})
+    if part == "recorded_by":
+        return Offline(ASKED, recorded_by=name)
+    approver = Offline(ASKED)
+    approver.row[part] = name
+    return approver
+
+
+@pytest.mark.parametrize("part", ["contact", "field", "proposed_by", "recorded_by"])
+def test_a_trailing_space_in_a_name_is_visible(
+    capsys: pytest.CaptureFixture[str], part: str
+) -> None:
+    screens = []
+    for name in ("ada", "ada "):
+        terminal.review(_with_name(part, name), lambda _: "skip")
+        screens.append([line.rstrip() for line in capsys.readouterr().out.splitlines()])
+    assert screens[0] != screens[1]
+    assert any('"ada "' in line for line in screens[1])
+
+
+def test_a_field_name_cannot_read_as_a_change_to_another_field(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    name = 'city: "NY" -> "LA" and note'
+    terminal.review(_changed({name: "new"}, {name: "old"}), lambda _: "skip")
+    lines = capsys.readouterr().out.splitlines()
+    change = lines[lines.index("change 1 of 1:") + 1 : -1]
+    shown = "".join(line.removeprefix(MARK) for line in change)
+    assert shown == '"city: \\"NY\\" -> \\"LA\\" and note": "old"  ->  "new"'
