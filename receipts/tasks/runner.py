@@ -38,7 +38,8 @@ class Tools:
     """Executes the agent's calls and plays the person who approves them.
 
     That person approves a proposal only if it is exactly what the task calls for, and in one
-    task refuses even that. The agent is told `approved` or `refused` and nothing else.
+    task refuses even that. The agent is told `approved` or `refused` and nothing else. If the
+    ledger turns the approval down, the agent is told `refused` and the log keeps the reason.
     """
 
     def __init__(self, task: Task, backend: Backend) -> None:
@@ -140,10 +141,12 @@ class Tools:
         if self._task.asks_for(contact, patch) and not self._task.refuse:
             status = "approved"
             if alias not in self._approved:
-                self._backend.approve(self._ids[alias])
+                status = self._backend.approve(self._ids[alias])["status"]
+            if status == "approved":
                 self._approved.add(alias)
+        shown = {"status": "approved" if status == "approved" else "refused"}
         return self._record(
-            "request_approval", alias, {"status": status}, contact=contact, patch=patch
+            "request_approval", alias, {"status": status}, shown=shown, contact=contact, patch=patch
         )
 
     def _execute(self, alias: str) -> dict[str, Any]:

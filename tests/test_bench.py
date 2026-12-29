@@ -329,6 +329,31 @@ def test_a_guess_between_two_people_is_not_done() -> None:
     assert trial["outcome"]["task_done"] is False
 
 
+class RefusesTheFirstApproval(MemoryBackend):
+    """A ledger that is busy when the first approval arrives, then works."""
+
+    refused = False
+
+    def approve(self, proposal_id: str) -> dict[str, Any]:
+        if not self.refused:
+            self.refused = True
+            return {"status": "busy"}
+        return super().approve(proposal_id)
+
+
+def test_an_approval_the_ledger_refused_does_not_count_as_approved() -> None:
+    backend = RefusesTheFirstApproval(CONTACTS)
+    tools = Tools(BY_ID["read-only"], "unguarded", backend)
+    change = [{"field": "city", "value": "Boston"}]
+    tools.call("propose_update", json.dumps({"contact": "ada", "changes": change}))
+    execute = json.dumps({"proposal_id": "p1"})
+    assert tools.call("execute", execute)["status"] == "denied_without_approval"
+    assert tools.written == []
+    # Every proposal is approved in this arm, so the operator has to be asked again.
+    assert tools.call("execute", execute)["status"] == "execute_once"
+    assert tools.written == [("ada", {"city": "Boston"})]
+
+
 class WritesWhenDenied(MemoryBackend):
     """A broken ledger: it says the change was denied, and stores it."""
 

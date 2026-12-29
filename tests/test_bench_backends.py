@@ -53,6 +53,22 @@ def test_backends_return_the_same_statuses(ledger: Ledger) -> None:
     assert _walk(_postgres(ledger)) == expected
 
 
+def test_backends_answer_an_approval_the_same_way(ledger: Ledger) -> None:
+    for backend in (MemoryBackend(CONTACTS), _postgres(ledger)):
+        pid = str(backend.propose("ada", {"city": "Boston"})["proposal_id"])
+        answers = [backend.approve(pid), backend.approve(pid)]
+        assert backend.execute(pid)["status"] == "execute_once"
+        answers += [backend.approve(pid), backend.approve("00000000-0000-0000-0000-000000000000")]
+        assert [answer["status"] for answer in answers] == [
+            "approved",
+            "approved",
+            "denied_reapproval",
+            "unknown_proposal",
+        ]
+        # A refused second approval leaves the finished write as it was.
+        assert backend.execute(pid)["status"] == "duplicate_retry_suppressed"
+
+
 def test_every_scripted_trial_ends_the_same_on_both_backends(ledger: Ledger) -> None:
     for scenario in SCENARIOS:
         for arm in ARMS:

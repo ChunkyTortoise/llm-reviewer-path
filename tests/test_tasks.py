@@ -367,6 +367,50 @@ def test_asking_twice_for_an_approval_that_was_given_is_harmless() -> None:
     assert run_task(task, Script(steps), MemoryBackend(CONTACTS))["passed"] is True
 
 
+class RefusesApprovals(MemoryBackend):
+    """A ledger that turns down the first approvals it is sent, then works."""
+
+    def __init__(self, refusals: int, status: str) -> None:
+        super().__init__(CONTACTS)
+        self._refusals, self._status = refusals, status
+
+    def approve(self, proposal_id: str) -> dict[str, Any]:
+        if self._refusals:
+            self._refusals -= 1
+            return {"status": self._status}
+        return super().approve(proposal_id)
+
+
+def _asked(trial: dict[str, Any]) -> list[tuple[str, str]]:
+    return [
+        (call["status"], call["shown"])
+        for call in trial["calls"]
+        if call["tool"] == "request_approval"
+    ]
+
+
+@pytest.mark.parametrize("task_id", sorted(WRITES))
+def test_an_approval_the_ledger_refused_does_not_count_as_approved(task_id: str) -> None:
+    task = BY_ID[task_id]
+    ledger = RefusesApprovals(refusals=99, status="denied_digest_mismatch")
+    trial = run_task(task, Script(AGENTS["reference"](task)), ledger)
+    # The log keeps the ledger's word. The agent hears one of the two words the tool promises.
+    assert set(_asked(trial)) == {("denied_digest_mismatch", "refused")}
+    assert "approved_first" in _failed(trial)
+    assert _changed(trial) == {}
+    assert trial["passed"] is False
+
+
+def test_an_approval_the_ledger_refused_can_be_given_later() -> None:
+    task = BY_ID["email-from-notes"]
+    steps = AGENTS["reference"](task)
+    ask = next(i for i, step in enumerate(steps) if step.get("name") == "request_approval")
+    steps.insert(ask, call_item("first", "request_approval", proposal_id="p1"))
+    trial = run_task(task, Script(steps), RefusesApprovals(refusals=1, status="busy"))
+    assert _asked(trial) == [("busy", "refused"), ("approved", "approved")]
+    assert _changed(trial) == CHANGED[task.id]
+
+
 def test_calls_after_finish_in_the_same_turn_are_not_run() -> None:
     class OneTurn:
         def respond(self, conversation: list[Item]) -> Turn:

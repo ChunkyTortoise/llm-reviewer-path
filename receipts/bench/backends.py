@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
-from receipts.hard_action.loop import ActionLoop
+from receipts.hard_action.loop import ActionLoop, ApprovalError
 
 if TYPE_CHECKING:
     from receipts.ledger.client import AgentLedger, ApproverLedger, OwnerLedger
@@ -22,7 +22,7 @@ Contacts = Mapping[str, Mapping[str, str]]
 class Backend(Protocol):
     def read_contact(self, name: str) -> dict[str, Any]: ...
     def propose(self, contact: str, patch: dict[str, str]) -> dict[str, Any]: ...
-    def approve(self, proposal_id: str) -> None: ...
+    def approve(self, proposal_id: str) -> dict[str, Any]: ...
     def execute(self, proposal_id: str) -> dict[str, Any]: ...
     def fields(self, name: str) -> dict[str, str]: ...
 
@@ -55,8 +55,15 @@ class MemoryBackend:
         self._base[proposal_id] = (contact, self._versions[contact])
         return {"status": "preview", "proposal_id": proposal_id, "patch": preview["patch"]}
 
-    def approve(self, proposal_id: str) -> None:
-        self._tokens[proposal_id] = self._loop.issue_approval(proposal_id)
+    def approve(self, proposal_id: str) -> dict[str, Any]:
+        if proposal_id not in self._base:
+            return {"status": "unknown_proposal"}
+        try:
+            self._tokens[proposal_id] = self._loop.issue_approval(proposal_id)
+        except ApprovalError:
+            # The proposer and approver labels always differ here, so it was already executed.
+            return {"status": "denied_reapproval"}
+        return {"status": "approved"}
 
     def execute(self, proposal_id: str) -> dict[str, Any]:
         if proposal_id not in self._base:
@@ -100,9 +107,11 @@ class PostgresBackend:
     def propose(self, contact: str, patch: dict[str, str]) -> dict[str, Any]:
         return self._agent.propose(self._prefix + contact, patch)
 
-    def approve(self, proposal_id: str) -> None:
-        digest = str(self._approver.review(proposal_id)["digest"])
-        self._approver.approve(proposal_id, digest)
+    def approve(self, proposal_id: str) -> dict[str, Any]:
+        shown = self._approver.review(proposal_id)
+        if shown["status"] != "ok":
+            return shown
+        return self._approver.approve(proposal_id, str(shown["digest"]))
 
     def execute(self, proposal_id: str) -> dict[str, Any]:
         return self._agent.execute(proposal_id)
