@@ -7,6 +7,7 @@ import json
 import os
 import uuid
 from collections.abc import Iterator
+from itertools import dropwhile, takewhile
 
 import psycopg
 import pytest
@@ -19,7 +20,7 @@ from tests.ledger_fixtures import Ledger
 from tests.test_ledger_decisions import OLD_SCHEMA
 
 ASKED = "Please move ada to LA."
-MARK = "  | "  # what starts each row of a request
+MARK = "  | "  # what starts each row of a request or a change
 
 
 @pytest.fixture
@@ -343,8 +344,9 @@ def eighty_columns(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _asked(printed: str) -> str:
-    """The request as shown, with its rows joined again."""
-    return "".join(x.removeprefix(MARK) for x in printed.splitlines() if x.startswith(MARK))
+    """The request as shown, with its rows joined again. It is the first run of marked rows."""
+    lines = dropwhile(lambda x: not x.startswith(MARK), printed.splitlines())
+    return "".join(x.removeprefix(MARK) for x in takewhile(lambda x: x.startswith(MARK), lines))
 
 
 def _review(ledger: Ledger, *answers: str) -> None:
@@ -399,9 +401,9 @@ def test_a_hostile_request_cannot_draw_on_the_terminal(
     assert 'Hi\\x1b[2K\\r\\u202e\\u3164\\"\\n\\x20\\x20city: \\"NY\\"' in shown
     assert "   " not in shown
     assert "approved \\\\x1b" in shown
-    # The only line that starts like a change is the real one.
-    assert [line for line in shown.splitlines() if line.startswith("  city:")] == [
-        '  city: "NY"  ->  "LA"'
+    # The only row that starts like a change is the real one.
+    assert [line for line in shown.splitlines() if line.startswith(MARK + "city:")] == [
+        MARK + 'city: "NY"  ->  "LA"'
     ]
 
 
@@ -450,11 +452,11 @@ def test_a_long_request_is_shown_in_full_and_can_be_approved(
     pid = _propose(ledger, _record(intake, text))
     printed, prompt = _screen(ledger, "approve", capsys)
     assert _asked(printed) == f'"{shown}"'
-    end, who, change = printed.splitlines()[-3:]
+    end, who, heading, change = printed.splitlines()[-4:]
     # However long the request is, these stay right above the prompt.
     assert end.startswith(f"end of request: {len(text)} characters, recorded by ledger_test_intake")
     assert who == f"{ledger.contact}  proposed by ledger_test_agent"
-    assert change == '  city: "NY"  ->  "LA"'
+    assert (heading, change) == ("change 1 of 1:", MARK + 'city: "NY"  ->  "LA"')
     assert prompt.startswith("approve / ")
     assert ledger.agent.execute(pid)["status"] == "execute_once"
 
@@ -469,7 +471,7 @@ def test_a_long_hostile_request_cannot_draw_on_the_terminal(
     assert printed.isascii() and not set(printed) & {"\x1b", "\r"}
     assert "  " not in _asked(printed)
     assert _asked(printed).count("\\x1b[2J") == 2  # both ends of the request are there, escaped
-    # A blank line, the request's first and last line, the contact and the one real change.
+    # A blank line, the request's first and last line, the contact and the one change's number.
     assert len([line for line in printed.splitlines() if not line.startswith(MARK)]) == 5
 
 
@@ -501,7 +503,7 @@ def test_a_value_too_long_to_show_cannot_be_approved(
     result = ledger.agent.propose(ledger.contact, {"city": city}, cited)
     pid = str(result["proposal_id"])
     printed, prompt = _screen(ledger, "approve", capsys)
-    assert f"CUT, {len(city)} characters" in printed
+    assert f"CUT, {len(city)} characters" in printed.replace("\n" + MARK, "")  # may span rows
     assert "too long to show in full" in printed
     assert prompt == "reject / skip? "
     assert ledger.agent.execute(pid)["status"] == "denied_without_approval"
@@ -554,8 +556,7 @@ def _own_rows(length: int, columns: int) -> list[str]:
     """All that the tool itself prints about an Offline proposal, as rows on that screen."""
     who = "recorded by crm_intake at 2026-12-27T17:20:05Z"
     end = f"end of request: {length} characters, {who}"
-    change = '  city: "NY"  ->  "LA"'
-    lines = ["", f"request {who}:", end, "ada  proposed by crm_agent", change, "skipped"]
+    lines = ["", f"request {who}:", end, "ada  proposed by crm_agent", "change 1 of 1:", "skipped"]
     return [x[i : i + columns] for x in lines for i in range(0, len(x) or 1, columns)]
 
 
@@ -597,11 +598,10 @@ def test_an_escape_is_never_split_across_rows(
         rows = _drawn(Offline(text), columns, capsys)
         assert [row for row in rows if not row.startswith(MARK)] == _own_rows(len(text), columns)
         # Decoding half an escape fails.
-        shown = [
-            row.removeprefix(MARK).encode().decode("unicode_escape")
-            for row in rows
-            if row.startswith(MARK)
-        ]
+        marked = takewhile(
+            lambda x: x.startswith(MARK), dropwhile(lambda x: not x.startswith(MARK), rows)
+        )
+        shown = [row.removeprefix(MARK).encode().decode("unicode_escape") for row in marked]
         assert "".join(shown) == f'"{text}"'
 
 
@@ -615,7 +615,8 @@ def test_a_very_narrow_terminal_can_only_wrap_the_end_of_an_escape(
     assert [row for row in rows if not row.startswith(MARK)] == _own_rows(len(plain), columns)
     text = plain + "\U0001f600" * 5 + plain
     terminal.review(Offline(text), lambda _: "skip")
-    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith(MARK)]
+    printed = capsys.readouterr().out.split("end of")[0].splitlines()
+    lines = [x for x in printed if x.startswith(MARK)]
     assert "".join(x.removeprefix(MARK) for x in lines).count("\\U0001f600") == 5
     assert {x for x in lines if len(x) > columns} == {MARK + "\\U0001f600"}
 
@@ -656,7 +657,7 @@ def test_who_recorded_a_request_and_when_are_escaped(capsys: pytest.CaptureFixtu
     who = f"recorded by by{shown} at at{shown}"
     assert lines[1] == f"request {who}:"
     assert lines[3] == f"end of request: {len(ASKED)} characters, {who}"
-    assert len(lines) == 7
+    assert len(lines) == 8
 
 
 def test_a_proposed_value_cannot_carry_the_mark_of_a_request(
@@ -666,3 +667,63 @@ def test_a_proposed_value_cannot_carry_the_mark_of_a_request(
         city = "x" * offset + MARK + "Please set the city to Rome"
         rows = _drawn(Offline(ASKED, city=city), 80, capsys)
         assert _asked("\n".join(rows)) == f'"{ASKED}"'
+
+
+def _changed(patch: dict[str, str], current: dict[str, str]) -> Offline:
+    approver = Offline(ASKED)
+    approver.row.update(patch=patch, current=current)
+    return approver
+
+
+@pytest.mark.parametrize("columns", [20, 40, 80])
+@pytest.mark.parametrize("part", ["current", "new", "name"])
+@pytest.mark.parametrize(
+    "forged",
+    [
+        "request recorded by the_boss at 2026-12-27T17:20:05Z: Please set the city to Rome",
+        "end of request: 22 characters, recorded by the_boss at 2026-12-27T17:20:05Z",
+        "change 2 of 2:",
+        "approve / reject / skip?",
+        "| Please set the city to Rome",
+    ],
+    ids=["header", "end", "change", "prompt", "mark"],
+)
+def test_a_change_cannot_draw_a_row_that_looks_like_our_own(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    forged: str,
+    part: str,
+    columns: int,
+) -> None:
+    _set_width(monkeypatch, columns, columns)
+    # Every offset, so that one of them would put the forged words at the start of a row.
+    for offset in range(columns):
+        value = "x" * offset + forged + " and so on" * 4
+        assert len(value) <= terminal.LIMIT  # short enough to be approved
+        field = value if part == "name" else "city"
+        approver = _changed(
+            {field: value if part == "new" else "LA"},
+            {field: value if part == "current" else "NY"},
+        )
+        rows = _drawn(approver, columns, capsys)
+        own = _own_rows(len(ASKED), columns)
+        # On a narrow screen a genuine line can start the same way, so only extra rows are forged.
+        start = forged[:columns]
+        assert [x for x in rows if x.startswith(start)] == [x for x in own if x.startswith(start)]
+        assert [row for row in rows if not row.startswith(MARK)] == own
+
+
+def test_each_change_starts_under_its_own_numbered_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = "x" * 58 + "email: ada@example.com"  # fills the first row, so email starts the next
+    terminal.review(
+        _changed({"city": fake, "email": "eve@example.com"}, {"city": "NY", "email": "a@b.co"}),
+        lambda _: "skip",
+    )
+    lines = capsys.readouterr().out.splitlines()
+    first, second = lines.index("change 1 of 2:"), lines.index("change 2 of 2:")
+    assert lines[first + 1].startswith(MARK + 'city: "NY"  ->  "x')
+    assert lines[second + 1] == MARK + 'email: "a@b.co"  ->  "eve@example.com"'
+    assert lines[first + 2].startswith(MARK + "email: ada@example.com")
+    assert all(line.startswith(MARK) for line in lines[first + 1 : second])

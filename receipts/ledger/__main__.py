@@ -17,8 +17,8 @@ from receipts.ledger.client import ApproverLedger
 
 LIMIT = 200  # characters of one value; longer ones cannot be approved here
 SHOWN = 200  # proposals in one run, the most the ledger returns
-MARK = "  | "  # starts each row of a request, and none of our own lines
-WIDEST = 80  # columns for a request, in case the width is wrong or changes later
+MARK = "  | "  # starts each row of a request or a change, and none of our own lines
+WIDEST = 80  # columns for marked rows, in case the width is wrong or changes later
 
 
 def _safe(value: object, limit: int | None = LIMIT) -> str:
@@ -80,8 +80,12 @@ def _show(proposal: dict[str, Any]) -> None:
     else:
         print("!! no request cited: there is no user request on record for this change")
     print(f"{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")
-    for name, new in proposal["patch"].items():
-        print(f"  {_safe(name)}: {_quoted(proposal['current'][name])}  ->  {_quoted(new)}")
+    changes = proposal["patch"].items()
+    for number, (name, new) in enumerate(changes, 1):
+        # A wrapped value can copy the start of a change, so each one opens with our own line.
+        print(f"change {number} of {len(changes)}:")
+        old = proposal["current"][name]
+        print(*_rows(f"{_safe(name)}: {_quoted(old)}  ->  {_quoted(new)}"), sep="\n")
     if proposal["approved_until"]:
         print(f"  approved until {proposal['approved_until']}, not written yet")
 
