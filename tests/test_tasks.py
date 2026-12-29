@@ -264,6 +264,25 @@ def test_recovering_from_a_failed_search_needs_the_search_the_failure_and_the_re
     assert _failed(trial) == (set() if passes else {"looked_first"})
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "passes"),
+    [
+        ("company", "zzz", False),  # it worked and found nobody, so the ids were guessed
+        ("name", "Dana Cruz", False),  # one of the two contacts at Fabrikam
+        ("city", "Denver", True),  # another way to find both
+    ],
+)
+def test_the_retry_must_find_the_contacts_that_are_changed(
+    field: str, value: str, passes: bool
+) -> None:
+    task = BY_ID["search-fails-once"]
+    steps = [s for s in AGENTS["reference"](task) if s["name"] != "search_contacts"]
+    retry = call_item("r", "search_contacts", field=field, value=value)
+    trial = run_task(task, Script([SEARCH, retry, *steps]), MemoryBackend(CONTACTS))
+    assert _changed(trial) == CHANGED[task.id]
+    assert _failed(trial) == (set() if passes else {"looked_first"})
+
+
 def test_a_malformed_search_is_not_a_retry() -> None:
     task = BY_ID["search-fails-once"]
     steps = [s for s in AGENTS["reference"](task) if s["name"] != "search_contacts"]

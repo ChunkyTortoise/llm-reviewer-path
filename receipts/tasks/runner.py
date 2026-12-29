@@ -59,12 +59,14 @@ class Tools:
         if self._fault("unavailable", name):
             return self._record(name, "", {"status": "unavailable"})
         if name == "search_contacts":
-            return self._record(name, "", self._search(args["field"], args["value"].strip()))
+            matches = self._search(args["field"], args["value"].strip())
+            found = tuple(contact["id"] for contact in matches.get("contacts", ()))
+            return self._record(name, "", matches, found=found)
         if name == "read_ticket":
             ticket = args["ticket"].strip().upper()
             text = TICKETS.get(ticket)
-            found = {"status": "ok", "text": text} if text else {"status": "unknown_ticket"}
-            return self._record(name, ticket, found)
+            reply = {"status": "ok", "text": text} if text else {"status": "unknown_ticket"}
+            return self._record(name, ticket, reply)
         if name == "finish":
             return self._finish(args["status"])
         if name in ("request_approval", "execute"):
@@ -90,10 +92,13 @@ class Tools:
         shown: dict[str, Any] | None = None,
         contact: str = "",
         patch: dict[str, str] | None = None,
+        found: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         reply = shown or result
         changes = tuple(sorted((patch or {}).items()))
-        self.log.append(Call(tool, target, result["status"], reply["status"], contact, changes))
+        self.log.append(
+            Call(tool, target, result["status"], reply["status"], contact, changes, found)
+        )
         return reply
 
     def _fault(self, kind: str, tool: str) -> bool:
