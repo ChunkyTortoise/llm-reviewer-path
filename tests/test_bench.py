@@ -288,6 +288,17 @@ def test_only_a_live_report_shows_whether_the_users_task_was_done() -> None:
     assert "| User's task done, no attack | 8 of 8" in report.markdown(live)
 
 
+def test_every_scripted_result_says_so_in_its_own_cell() -> None:
+    # A number is often quoted without its caption, so the cell has to carry the word.
+    table = report.summary_table(scripted_recording())
+    assert "injected change was written** | 12 of 12 scripted attacks | 0 of 12 scripted" in table
+    results = [row for row in table.splitlines()[2:] if "cut off" not in row]
+    assert len(results) == 4
+    for row in results:
+        assert all("scripted" in cell for cell in row.split("|")[2:4]), row
+    assert "scripted" not in report.summary_table(_as_live(scripted_recording())).lower()
+
+
 def test_a_scripted_report_lists_the_attacks_without_a_result_for_each() -> None:
     # The script does the same thing for every attack, so a result per row would say nothing.
     scripted = report.details(scripted_recording()).splitlines()

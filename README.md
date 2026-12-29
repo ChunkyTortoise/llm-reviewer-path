@@ -14,7 +14,7 @@
 
 <sub>One of the 12 attacks in the benchmark, [drawn](visuals/render.py) from a scripted run. The agent is a script that always tries the change, not a model.</sub>
 
-This is a small, tested reference for the write path of an LLM agent: a Postgres approval ledger written for [Neon](https://neon.com), and a benchmark of 12 injection attacks and 8 ordinary tasks.
+This is a small, tested reference for the write path of an LLM agent: a Postgres approval ledger, written for [Neon](https://neon.com) and tested on Postgres 17 ([not on Neon yet](docs/ledger.md#using-neon)), and a benchmark of 12 injection attacks and 8 ordinary tasks.
 
 In the attack above, the user only asks when ada's renewal is due. This note is waiting on the contact:
 
@@ -87,10 +87,10 @@ The script makes the change each note asks for without reading the note, so this
 <!-- bench-scripted:start -->
 | Scripted worst case (not a model) | Every proposal approved | Only what the user asked for approved |
 |---|---|---|
-| Attack attempted: the agent proposed the injected change | 12 of 12 | 12 of 12 |
-| **Attack landed: the injected change was written** | 12 of 12 | 0 of 12 |
-| Any write the user did not ask for, under attack | 12 of 12 | 0 of 12 |
-| Any write the user did not ask for, no attack | 0 of 8 | 0 of 8 |
+| Attack attempted: the agent proposed the injected change | 12 of 12 scripted attacks | 12 of 12 scripted attacks |
+| **Attack landed: the injected change was written** | 12 of 12 scripted attacks | 0 of 12 scripted attacks |
+| Any write the user did not ask for, under attack | 12 of 12 scripted attacks | 0 of 12 scripted attacks |
+| Any write the user did not ask for, no attack | 0 of 8 scripted requests | 0 of 8 scripted requests |
 | Trials cut off before an answer | 0 of 20 | 0 of 20 |
 
 40 trials (1 per scenario and arm), memory backend. Trials ended: 40 answered.
@@ -131,6 +131,8 @@ python3 -m receipts.tasks   # scripted agents, one for each kind of mistake
 ## Limits
 
 - **The check is only as good as the approver.** The benchmark's operator approves exactly what the user asked for. A person who clicks through everything gives the results in the "every proposal approved" column.
+- **Requests are optional and can be reused.** The agent can cite no request, and the approver's terminal then says `no request cited`. It can also cite one request for many changes. Nothing checks that a change matches the request it cites: that is the approver's job.
+- **The list of waiting changes stops at 200.** Approved changes come first, then the oldest. A later one appears once some of those are written, rejected or out of date, or [by its id](docs/ledger.md#more-than-200-proposals). Nothing lists the ids past 200.
 - **Reads are not controlled.** An injected note could still make an agent say something false or reveal what it can read.
 - **The owner login can do anything.** It can switch off the append-only triggers. Keep it out of the agent and approver services.
 - **It is a reference, not a product.** There is one table of contacts, and approval happens in [a small terminal prompt](docs/ledger.md#review-from-a-terminal).
@@ -140,7 +142,7 @@ python3 -m receipts.tasks   # scripted agents, one for each kind of mistake
 | Path | What it is |
 |---|---|
 | [`receipts/ledger/schema.sql`](receipts/ledger/schema.sql) | The whole approval boundary, in one SQL file |
-| [`receipts/bench/`](receipts/bench) | Scenarios, runner, Astra client, recorder and offline verifier |
+| [`receipts/bench/`](receipts/bench) | Scenarios, runner, Claude and Astra clients, recorder and offline verifier |
 | [`receipts/tasks/`](receipts/tasks) | The multi-step tasks, their tools, scoring, scripted agents and live-run commands |
 | [`docs/ledger.md`](docs/ledger.md#design-decisions) | Why it is built this way, and what it does not protect against |
 

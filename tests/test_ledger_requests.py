@@ -375,6 +375,19 @@ def test_the_terminal_says_when_there_is_no_request(
 
 
 @pytest.mark.usefixtures("empty_queue")
+def test_a_missing_request_stands_out_and_a_cited_one_does_not_say_so(
+    ledger: Ledger, intake: IntakeLedger, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ledger.proposal()
+    _review(ledger, "reject", "")
+    assert "\n!! no request cited: " in capsys.readouterr().out
+    # A request that says the same words is still only a marked row.
+    _propose(ledger, _record(intake, "x\n!! no request cited: "))
+    _review(ledger, "skip")
+    assert "\n!!" not in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("empty_queue")
 def test_a_hostile_request_cannot_draw_on_the_terminal(
     ledger: Ledger, intake: IntakeLedger, capsys: pytest.CaptureFixture[str]
 ) -> None:

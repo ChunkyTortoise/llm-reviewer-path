@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import multiprocessing
 import threading
 import time
@@ -641,3 +642,125 @@ def test_terminal_can_approve_withdraw_and_reject(
         "withdrawn",
         "rejected",
     ]
+
+
+# One proposal by its id, for those past the 200 that `pending` returns
+
+
+def _review_one(ledger: Ledger, pid: str, *answers: str) -> None:
+    given = iter(answers)
+    terminal.review_one(ledger.approver, pid, lambda prompt: next(given))
+
+
+@pytest.fixture
+def past_the_list(ledger: Ledger, empty_queue: None) -> str:
+    """A proposal that `pending` leaves out, because 200 older ones are waiting."""
+    for i in range(200):
+        ledger.proposal(str(i))
+    pid = ledger.proposal("last")
+    assert pid not in [p["proposal_id"] for p in ledger.approver.pending(200)]
+    return pid
+
+
+def test_a_proposal_past_the_list_can_be_decided_by_id(
+    ledger: Ledger, past_the_list: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _review_one(ledger, past_the_list, "approve")
+    shown = capsys.readouterr().out
+    assert '"NY"  ->  "last"' in shown
+    assert "not in the first 200" in shown
+    assert ledger.agent.execute(past_the_list)["status"] == "execute_once"
+
+
+def test_a_proposal_past_the_list_can_be_rejected_by_id(ledger: Ledger, past_the_list: str) -> None:
+    _review_one(ledger, past_the_list, "reject", "")
+    assert ledger.agent.execute(past_the_list)["status"] == "denied_rejected"
+
+
+def test_a_value_too_long_to_show_cannot_be_approved_by_id(
+    ledger: Ledger, past_the_list: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pid = ledger.proposal("x" * 1000)
+    _review_one(ledger, pid, "approve")
+    assert "cannot be approved here" in capsys.readouterr().out
+    assert ledger.agent.execute(pid)["status"] == "denied_without_approval"
+
+
+def test_a_proposal_past_the_list_whose_field_is_gone_is_not_offered(
+    ledger: Ledger, past_the_list: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = f"{ledger.contact}-other"
+    ledger.owner.seed({other: {"city": "NY"}})
+    for i in range(200):  # the edit below ends the first 200, so these keep the list full
+        ledger.agent.propose(other, {"city": str(i)})
+    with psycopg.connect(ledger.db.owner_dsn, autocommit=True) as conn:
+        conn.execute(
+            "UPDATE reviewer.contacts SET fields = fields - 'city' WHERE name = %s",
+            (ledger.contact,),
+        )
+    _review_one(ledger, past_the_list)  # asks nothing
+    assert "out of date" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("empty_queue")
+def test_a_listed_proposal_opened_by_id_works_as_in_the_list(ledger: Ledger) -> None:
+    pid = ledger.proposal()
+    _review_one(ledger, pid.upper(), "approve")
+    _review_one(ledger, pid, "withdraw")  # only a live approval is offered this
+    assert ledger.agent.execute(pid)["status"] == "denied_withdrawn_approval"
+
+
+@pytest.mark.usefixtures("empty_queue")
+@pytest.mark.parametrize("ending", ["written", "rejected", "stale"])
+def test_a_finished_proposal_opened_by_id_is_not_offered(
+    ledger: Ledger, capsys: pytest.CaptureFixture[str], ending: str
+) -> None:
+    pid = ledger.proposal()
+    if ending == "rejected":
+        _reject(ledger, pid)
+    else:
+        done = pid if ending == "written" else ledger.proposal("SF")
+        ledger.approve(done)
+        assert ledger.agent.execute(done)["status"] == "execute_once"
+    _review_one(ledger, pid)  # asks nothing
+    assert "can no longer be written" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad", ["", "p", "1' OR '1'='1", "\x1b[2K"])
+def test_an_id_that_is_not_an_id_is_refused(
+    ledger: Ledger, capsys: pytest.CaptureFixture[str], bad: str
+) -> None:
+    _review_one(ledger, bad)
+    shown = capsys.readouterr().out
+    assert "not a proposal id" in shown and "\x1b" not in shown
+
+
+def test_an_unknown_id_says_so(ledger: Ledger, capsys: pytest.CaptureFixture[str]) -> None:
+    _review_one(ledger, str(uuid.uuid4()))
+    assert "unknown_proposal" in capsys.readouterr().out
+
+
+def test_a_full_list_says_what_it_leaves_out(
+    ledger: Ledger, past_the_list: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _review(ledger, ["skip"] * 200)
+    shown = capsys.readouterr().out
+    assert "run this again" not in shown  # skipping all 200 shows the same 200 again
+    assert "Skipping does not make room" in shown
+    assert "review <proposal-id>" in shown
+
+
+def test_the_command_takes_an_id(
+    ledger: Ledger,
+    past_the_list: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("REVIEWER_APPROVER_URL", ledger.db.approver_dsn)
+    monkeypatch.setattr("sys.stdin", io.StringIO("approve\n"))
+    monkeypatch.setattr("sys.argv", ["ledger", "review", past_the_list])
+    terminal.main()
+    assert ledger.agent.execute(past_the_list)["status"] == "execute_once"
+    monkeypatch.setattr("sys.argv", ["ledger", "review", past_the_list, "more"])
+    with pytest.raises(SystemExit, match="proposal-id"):
+        terminal.main()

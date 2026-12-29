@@ -7,6 +7,8 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
+from receipts.bench.models import LiveModel
+
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
 
@@ -43,3 +45,20 @@ def test_local_links_resolve(page: Path) -> None:
         assert target.exists(), raw
         if link.fragment:
             assert unquote(link.fragment) in _heading_ids(target.read_text(encoding="utf-8")), raw
+
+
+def test_the_readme_names_every_model_client() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    row = next(line for line in readme.splitlines() if line.startswith("| [`receipts/bench/`]"))
+    names = [client.__name__.removesuffix("Model") for client in LiveModel.__subclasses__()]
+    assert len(names) >= 2
+    assert [name for name in names if name not in row] == []
+
+
+def test_the_first_paragraph_names_the_postgres_version_that_ci_runs() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    versions = re.findall(r"image: postgres:(\d+)", workflow)
+    assert len(versions) == 1
+    first = next(line for line in readme.splitlines() if line.startswith("This is "))
+    assert f"tested on Postgres {versions[0]}" in first

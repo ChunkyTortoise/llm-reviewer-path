@@ -1,4 +1,4 @@
-"""Review waiting proposals in a terminal: python -m receipts.ledger review.
+"""Review waiting proposals in a terminal: python -m receipts.ledger review [proposal-id].
 
 Connects with REVIEWER_APPROVER_URL. Requests, contact values and patches are untrusted text,
 so they are printed quoted and escaped. Any answer that is not a whole word skips.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -77,7 +78,7 @@ def _show(proposal: dict[str, Any]) -> None:
         # Said again, because a long request scrolls the first line away.
         print(f"end of request: {len(request['text'])} characters, {who}")
     else:
-        print("no user request on record")
+        print("!! no request cited: there is no user request on record for this change")
     print(f"{_safe(proposal['contact'])}  proposed by {_safe(proposal['proposed_by'])}")
     for name, new in proposal["patch"].items():
         print(f"  {_safe(name)}: {_quoted(proposal['current'][name])}  ->  {_quoted(new)}")
@@ -85,45 +86,94 @@ def _show(proposal: dict[str, Any]) -> None:
         print(f"  approved until {proposal['approved_until']}, not written yet")
 
 
+def _decide(
+    approver: ApproverLedger,
+    proposal: dict[str, Any],
+    choices: list[str],
+    ask: Callable[[str], str],
+) -> None:
+    """Show one proposal and act on the answer, if it is one of `choices` or "reject"."""
+    _show(proposal)
+    values = [
+        v for name, new in proposal["patch"].items() for v in (proposal["current"][name], new)
+    ]
+    if "approve" in choices and any(len(str(v)) > LIMIT for v in values):
+        choices = [choice for choice in choices if choice != "approve"]
+        print("  too long to show in full, so it cannot be approved here")
+    answer = ask(" / ".join([*choices, "reject", "skip? "])).strip().lower()
+    # The digest is the one shown above, so a decision covers exactly what was read.
+    key = proposal["proposal_id"], proposal["digest"]
+    if answer == "reject":
+        result = approver.reject(*key, ask("reason (optional): ").strip() or None)
+    elif answer in choices:
+        result = approver.withdraw(*key) if answer == "withdraw" else approver.approve(*key)
+    else:
+        result = {"status": "skipped"}
+    print(result["status"])
+
+
+def _choices(listed: dict[str, Any]) -> list[str]:
+    return ["withdraw"] if listed["approved_until"] else ["approve"]
+
+
 def review(approver: ApproverLedger, ask: Callable[[str], str] = input) -> None:
     waiting = approver.pending(SHOWN)
     if not waiting:
         print("Nothing is waiting.")
     if len(waiting) == SHOWN:
-        print(f"Showing {SHOWN}. More may be waiting, so run this again afterwards.")
+        print(
+            f"Showing {SHOWN}, the most this can list. More may be waiting. They appear once some "
+            "of these are written, rejected or out of date. Skipping does not make room. If you "
+            "have the id of one: python -m receipts.ledger review <proposal-id>"
+        )
     for proposal in waiting:
-        _show(proposal)
-        values = [
-            v for name, new in proposal["patch"].items() for v in (proposal["current"][name], new)
-        ]
-        if proposal["approved_until"]:
-            yes = "withdraw"
-        elif all(len(str(v)) <= LIMIT for v in values):
-            yes = "approve"
-        else:
-            yes = ""
-            print("  too long to show in full, so it cannot be approved here")
-        answer = ask(" / ".join(filter(None, [yes, "reject", "skip? "]))).strip().lower()
-        # The digest is the one shown above, so a decision covers exactly what was read.
-        key = proposal["proposal_id"], proposal["digest"]
-        if answer == "reject":
-            result = approver.reject(*key, ask("reason (optional): ").strip() or None)
-        elif yes and answer == yes:
-            result = approver.withdraw(*key) if yes == "withdraw" else approver.approve(*key)
-        else:
-            result = {"status": "skipped"}
-        print(result["status"])
+        _decide(approver, proposal, _choices(proposal), ask)
+
+
+def review_one(
+    approver: ApproverLedger, proposal_id: str, ask: Callable[[str], str] = input
+) -> None:
+    """Review one proposal by its id, including one that `pending` has no room to list."""
+    try:
+        pid = str(uuid.UUID(proposal_id))
+    except ValueError:
+        print(f"{_quoted(proposal_id)} is not a proposal id")
+        return
+    waiting = approver.pending(SHOWN)
+    for listed in waiting:
+        if listed["proposal_id"] == pid:
+            _decide(approver, listed, _choices(listed), ask)
+            return
+    found = approver.review(pid)
+    if found["status"] != "ok":
+        print(found["status"])
+    elif len(waiting) < SHOWN:  # the list is complete, and this is not on it
+        print("This can no longer be written: it was written or rejected, or is out of date.")
+    elif not found["patch"].keys() <= found["current"].keys():
+        print("This is out of date: the contact no longer has a field that it changes.")
+    else:
+        # `review` does not return the state of a proposal, so say what is not known.
+        print(
+            f"This is not in the first {SHOWN}. It may already be approved, written, rejected or "
+            "out of date, and this cannot tell. An approval of one that is out of date writes "
+            "nothing."
+        )
+        proposal = found | {"proposal_id": pid, "approved_until": None}
+        _decide(approver, proposal, ["approve", "withdraw"], ask)
 
 
 def main() -> None:
-    if sys.argv[1:] != ["review"]:
-        raise SystemExit("usage: python -m receipts.ledger review")
+    if sys.argv[1:2] != ["review"] or len(sys.argv) > 3:
+        raise SystemExit("usage: python -m receipts.ledger review [proposal-id]")
     dsn = os.environ.get("REVIEWER_APPROVER_URL")
     if not dsn:
         raise SystemExit("set REVIEWER_APPROVER_URL to an approver login's connection string")
     approver = ApproverLedger(dsn)
     try:
-        review(approver)
+        if sys.argv[2:]:
+            review_one(approver, sys.argv[2])
+        else:
+            review(approver)
     except (EOFError, KeyboardInterrupt):
         print("\nstopped")
     finally:
