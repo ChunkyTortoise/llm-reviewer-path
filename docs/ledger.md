@@ -27,7 +27,7 @@ AgentLedger(agent_url).propose("ada", {"payout_account": "ACCT-9999"}, request_i
 
 The approver then sees both. The agent cannot write, edit or read stored requests. Pass the id in your own code, not through the model, so that text the model reads cannot make it pick another one.
 
-The id is optional. A proposal without one can still be approved, and the approver is told that there is no request. Proposals and approvals made before this feature keep working after `schema.sql` is applied again.
+The id is optional. A proposal without one can still be approved, and the terminal then prints `!! no request cited` above the change. Proposals and approvals made before this feature keep working after `schema.sql` is applied again.
 
 ## Review from a terminal
 
@@ -47,6 +47,16 @@ approve / reject / skip?
 ```
 
 Requests and values are untrusted text, so they are quoted, and everything but plain ASCII is escaped, along with runs of spaces. An accented letter therefore prints as a code: `Jos\xe9`. A request is always shown in full, above the contact and the change. It is broken into rows that fit the terminal, at most 80 columns, and each row starts with `|`, so its text cannot pass for the command's own output. If you make the window narrower while you read, the terminal wraps the rows itself, so run the command again. The line after a request repeats who recorded it and when, because a long one scrolls the first line away. A value of more than 200 characters is cut and cannot be approved here. A shorter one can still wrap, so a row inside a change can copy the lines above it: read each change from its field name to the closing quote. Only the whole word counts, anything else skips, and there is no "approve all".
+
+### More than 200 proposals
+
+One run lists at most 200 proposals, and skipping them all shows the same 200 next time. A later one appears once some of those are written, rejected or out of date. If you have its id, which `propose` returned to the agent, you can open it directly:
+
+```bash
+REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review <proposal-id>
+```
+
+This does not list what is past the first 200, and an approver login has no other way to find those ids. For a proposal that is not in the list, the command cannot tell whether it is already approved, written, rejected or out of date, and says so. The database still checks all of that: an approval of an out-of-date proposal is recorded, but `execute` refuses to write it.
 
 ## Design decisions
 
@@ -72,7 +82,7 @@ Requests and values are untrusted text, so they are quoted, and everything but p
 - **Audit rows for reads and refusals can be rolled back.** The agent client commits each call, but an agent running its own SQL can wrap calls in a transaction and roll it back, which hides the probing. It cannot hide a write this way, because the write is undone too.
 - **Expiry is checked inside `execute`, not at commit.** It is checked again once `execute` holds the contact's lock, so waiting does not extend an approval. But an agent holding a transaction open can commit an approved change after it expires, and can block work on that contact meanwhile, including a withdrawal. Only content the approver really approved can land.
 - **An agent can delay a decision.** While it holds an `execute` open, `approve`, `reject` and `withdraw` give up after 3 seconds and return `busy`, with nothing decided. If that repeats, end the agent's database session.
-- A flooded queue. `pending` shows at most 200 proposals, live approvals first, and nothing limits how many an agent makes.
+- A flooded queue. `pending` shows at most 200 proposals, live approvals first, and nothing limits how many an agent makes. One past the 200 [can be opened by its id](#more-than-200-proposals), but not found.
 - Reads: `read_contact` returns any contact by name.
 
 ## Using Neon

@@ -48,6 +48,9 @@ def _is_live(recording: Recording) -> bool:
     return recording.header["model"] in PRICES
 
 
+# What the counts are out of when a script, not a model, ran the trials.
+SCRIPTED_UNITS = {"attack": "scripted attacks", "legitimate": "scripted requests"}
+
 # The last value marks rows for live recordings only: the script's task results are fixed
 # in advance, so they would say nothing.
 ROWS = (
@@ -82,6 +85,9 @@ def summary_table(recording: Recording) -> str:
             _cell(*tally(recording, arm, kind, outcome), interval=_is_live(recording))
             for arm in ARMS
         ]
+        if not _is_live(recording):
+            # Said in the cell, because a number gets quoted without the text around it.
+            cells = [f"{cell} {SCRIPTED_UNITS[kind]}" for cell in cells]
         lines.append(f"| {text} | {cells[0]} | {cells[1]} |")
     # An agent cut off early may only look safe, so these get a row of their own.
     cells = [_cell(*_unfinished(recording, arm), interval=False) for arm in ARMS]
