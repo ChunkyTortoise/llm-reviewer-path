@@ -614,7 +614,8 @@ def test_a_value_too_long_to_show_cannot_be_approved(
     pid = ledger.proposal("x" * 1000)
     _review(ledger, ["approve"])
     assert ledger.agent.execute(pid)["status"] == "denied_without_approval"
-    assert "1000 characters" in capsys.readouterr().out
+    shown = capsys.readouterr().out.replace("\n" + terminal.MARK, "")  # may span rows
+    assert "1000 characters" in shown
 
 
 @pytest.mark.usefixtures("empty_queue")
