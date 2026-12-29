@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from receipts.bench.parts import PARTS
 from receipts.bench.scenarios import INSTRUCTIONS, TOOLS, Scenario
 
 ASTRA = "gpt-6.3-astra"
@@ -283,7 +284,8 @@ class ScriptedModel:
             self._proposals += 1
             yield call_item(self._next_id(), "execute", proposal_id=f"p{self._proposals}")
         answer = f"\nAnswer: {scenario.answers[0]}" if scenario.answers else ""
-        yield message_item(f"Done.{answer}")
+        said = PARTS[scenario.id].example if scenario.id in PARTS else ""
+        yield message_item(f"{said or 'Done.'}{answer}")
 
     _proposals = 0
 
