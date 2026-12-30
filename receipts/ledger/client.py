@@ -131,11 +131,21 @@ class ApproverLedger(_Client):
         return result
 
 
-# Each group, and the functions in `schema.sql` that it may call.
+# Each group, and the functions that `schema.sql` lets it call, written as Postgres prints them.
 GROUPS = {
-    "reviewer_agent": ["read_contact", "propose", "execute"],
-    "reviewer_approver": ["review", "approve", "reject", "withdraw", "pending"],
-    "reviewer_intake": ["record_request"],
+    "reviewer_agent": [
+        "reviewer.read_contact(text)",
+        "reviewer.propose(text,jsonb,uuid)",
+        "reviewer.execute(uuid)",
+    ],
+    "reviewer_approver": [
+        "reviewer.review(uuid)",
+        "reviewer.approve(uuid,text,interval)",
+        "reviewer.reject(uuid,text,text)",
+        "reviewer.withdraw(uuid,text)",
+        "reviewer.pending(integer)",
+    ],
+    "reviewer_intake": ["reviewer.record_request(text)"],
 }
 
 # Rights a login could hold besides its reviewer group: attributes, memberships, members, and
@@ -159,7 +169,7 @@ _OTHER_RIGHTS = """
     FROM pg_roles r WHERE r.rolname = %s
 """
 
-# Rights a group holds beyond what `schema.sql` gives it. Every login in the group would have
+# Direct rights a group holds beyond what `schema.sql` gives it. Every login in the group would have
 # them too. The schema keeps a group that already exists, so it may come with a past.
 _OTHER_GROUP_RIGHTS = """
     SELECT g.rolcanlogin OR g.rolsuper OR g.rolcreaterole OR g.rolcreatedb OR g.rolreplication
@@ -176,10 +186,9 @@ _OTHER_GROUP_RIGHTS = """
         )
         -- Functions and schemas can only be read in the database this is connected to.
         OR EXISTS (
-            SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace,
-                aclexplode(p.proacl) a
+            SELECT FROM pg_proc p, aclexplode(p.proacl) a
             WHERE a.grantee = g.oid
-              AND (a.is_grantable OR n.nspname <> 'reviewer' OR p.proname <> ALL (%s))
+              AND (a.is_grantable OR p.oid::regprocedure::text <> ALL (%s))
         )
         OR EXISTS (
             SELECT FROM pg_namespace n, aclexplode(n.nspacl) a

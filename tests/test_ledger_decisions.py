@@ -496,6 +496,11 @@ def new_login(ledger: Ledger) -> Iterator[str]:
             f"CREATE SCHEMA ledger_test_owned AUTHORIZATION {GROUP}",
             "DROP SCHEMA ledger_test_owned",
         ),
+        (  # an allowed name, but not the function that schema.sql made
+            "CREATE FUNCTION reviewer.execute(text) RETURNS text LANGUAGE sql AS 'SELECT $1';"
+            f"GRANT EXECUTE ON FUNCTION reviewer.execute(text) TO {GROUP}",
+            "DROP FUNCTION reviewer.execute(text)",
+        ),
         (ON_DATABASE.format("GRANT CREATE", "TO"), ON_DATABASE.format("REVOKE CREATE", "FROM")),
     ],
 )
