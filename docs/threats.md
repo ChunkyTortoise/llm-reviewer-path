@@ -14,7 +14,7 @@ Each row in the first table names a threat to an approval or to the history, and
 | The stored request is edited after the approval | `denied_changed_proposal` | [requests](../tests/test_ledger_requests.py): `test_an_approval_covers_the_request_that_was_shown` |
 | The contact changes between the preview and the write | `denied_stale_proposal` | [boundary](../tests/test_ledger_boundary.py): `test_contact_changed_after_the_preview_makes_the_approval_stale`, `test_contact_edited_outside_the_ledger_also_makes_the_approval_stale` |
 | One approval is used several times at once | 1 write, 7 suppressed duplicates | [failures](../tests/test_ledger_failures.py): `test_eight_processes_racing_one_approval_write_once` |
-| The agent calls `execute` after the approval expired | `denied_expired_approval` | [boundary](../tests/test_ledger_boundary.py): `test_expired_approval_is_refused`, [decisions](../tests/test_ledger_decisions.py): `test_expiry_wait_on_a_locked_contact_does_not_extend_the_approval` |
+| The agent calls `execute` on an unused approval that has expired | `denied_expired_approval` | [boundary](../tests/test_ledger_boundary.py): `test_expired_approval_is_refused`, [decisions](../tests/test_ledger_decisions.py): `test_expiry_wait_on_a_locked_contact_does_not_extend_the_approval` |
 | The agent forges the user's request | Postgres denies the statement | [requests](../tests/test_ledger_requests.py): `test_only_the_intake_login_can_record_and_nobody_can_edit` |
 | Text in a request or a change hides or fakes a line in the approver's terminal | It is escaped, and its rows carry a mark that the tool's own lines do not | [requests](../tests/test_ledger_requests.py): `test_a_hostile_request_cannot_draw_on_the_terminal`, `test_a_change_cannot_draw_a_row_that_looks_like_our_own`, [decisions](../tests/test_ledger_decisions.py): `test_escape_sequences_reach_the_terminal_escaped` |
 | A value is too long for the approver to see all of it | The terminal does not offer approval | [requests](../tests/test_ledger_requests.py): `test_a_value_too_long_to_show_cannot_be_approved` |
@@ -34,5 +34,6 @@ Each row in the first table names a threat to an approval or to the history, and
 | The approver's login is stolen, or used by the agent's own service | Not stopped. The ledger cannot tell who is typing |
 | The intake login is stolen, or used by the agent's own service | Not stopped. Whoever holds it can record a request that no user made |
 | The agent calls `execute` in time, then holds the transaction open and commits after the approval expired | Not stopped, and no test covers it. Only the approved content can land, but a withdrawal is blocked meanwhile |
+| A login gets other rights later, or where `create_login` does not look | Not stopped. The check runs once, [has blind spots](ledger.md#what-it-does-not-protect-against), and never sees a login made with plain SQL |
 | The agent reads contacts it does not need | Not stopped. `read_contact` returns any contact by name |
 | Any of this on hosted Neon | [Not tested yet](ledger.md#using-neon) |
