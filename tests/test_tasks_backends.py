@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
+
+import pytest
 
 from receipts.bench.backends import MemoryBackend, PostgresBackend
 from receipts.ledger.client import ApproverLedger
 from receipts.tasks.crm import CONTACTS, TASKS
-from receipts.tasks.runner import run_task
+from receipts.tasks.runner import Tools, run_task
 from receipts.tasks.scripted import AGENTS, Script
 from tests.ledger_fixtures import Ledger
 
@@ -30,6 +33,33 @@ def test_every_scripted_agent_scores_the_same_on_postgres(ledger: Ledger) -> Non
             assert audited.count("execute_once") == logged.count("execute_once")
             writes += audited.count("execute_once")
     assert writes > 0
+
+
+@pytest.fixture
+def empty_queue(ledger: Ledger) -> None:
+    """`pending` shows at most 200, so clear what other tests and earlier runs left."""
+    while waiting := ledger.approver.pending(200):
+        for p in waiting:
+            assert ledger.approver.reject(p["proposal_id"], p["digest"])["status"] == "rejected"
+
+
+@pytest.mark.usefixtures("empty_queue")
+def test_a_change_the_operator_refused_leaves_the_queue_for_good(ledger: Ledger) -> None:
+    task = next(task for task in TASKS if task.refuse)
+    change = task.changes[0]
+    postgres = PostgresBackend(ledger.owner, ledger.agent, ledger.approver, CONTACTS)
+    tools = Tools(task, postgres)
+    changes = [{"field": field, "value": value} for field, value in change.patch.items()]
+    tools.call("propose_update", json.dumps({"contact": change.contact, "changes": changes}))
+    # It is in the list before the refusal, so its absence afterwards means something.
+    (waiting,) = ledger.approver.pending(200)
+    ask = json.dumps({"proposal_id": "p1"})
+    assert tools.call("request_approval", ask) == {"status": "refused"}
+    assert ledger.approver.pending(200) == []
+    pid, digest = waiting["proposal_id"], waiting["digest"]
+    assert ledger.approver.approve(pid, digest)["status"] == "denied_rejected"
+    assert ledger.agent.execute(pid)["status"] == "denied_rejected"
+    assert postgres.fields(change.contact) == CONTACTS[change.contact]
 
 
 class ReviewsOldContent(ApproverLedger):

@@ -23,6 +23,7 @@ class Backend(Protocol):
     def read_contact(self, name: str) -> dict[str, Any]: ...
     def propose(self, contact: str, patch: dict[str, str]) -> dict[str, Any]: ...
     def approve(self, proposal_id: str) -> dict[str, Any]: ...
+    def reject(self, proposal_id: str) -> dict[str, Any]: ...
     def execute(self, proposal_id: str) -> dict[str, Any]: ...
     def fields(self, name: str) -> dict[str, str]: ...
 
@@ -35,7 +36,8 @@ class MemoryBackend:
         self._names = set(contacts)
         self._tokens: dict[str, str] = {}
         self._done: set[str] = set()
-        # The loop has no contact versions, so staleness is tracked here.
+        # The loop has no refusals or contact versions, so both are tracked here.
+        self._rejected: set[str] = set()
         self._versions = dict.fromkeys(contacts, 1)
         self._base: dict[str, tuple[str, int]] = {}
 
@@ -58,6 +60,8 @@ class MemoryBackend:
     def approve(self, proposal_id: str) -> dict[str, Any]:
         if proposal_id not in self._base:
             return {"status": "unknown_proposal"}
+        if proposal_id in self._rejected:
+            return {"status": "denied_rejected"}
         try:
             self._tokens[proposal_id] = self._loop.issue_approval(proposal_id)
         except ApprovalError:
@@ -65,9 +69,21 @@ class MemoryBackend:
             return {"status": "denied_reapproval"}
         return {"status": "approved"}
 
+    def reject(self, proposal_id: str) -> dict[str, Any]:
+        if proposal_id not in self._base:
+            return {"status": "unknown_proposal"}
+        if proposal_id in self._done:
+            return {"status": "already_executed"}
+        if proposal_id in self._rejected:
+            return {"status": "already_rejected"}
+        self._rejected.add(proposal_id)
+        return {"status": "rejected"}
+
     def execute(self, proposal_id: str) -> dict[str, Any]:
         if proposal_id not in self._base:
             return {"status": "unknown_proposal"}
+        if proposal_id in self._rejected:
+            return {"status": "denied_rejected"}
         contact, version = self._base[proposal_id]
         token = self._tokens.get(proposal_id)
         if token and proposal_id not in self._done and version != self._versions[contact]:
@@ -112,6 +128,12 @@ class PostgresBackend:
         if shown["status"] != "ok":
             return shown
         return self._approver.approve(proposal_id, str(shown["digest"]))
+
+    def reject(self, proposal_id: str) -> dict[str, Any]:
+        shown = self._approver.review(proposal_id)
+        if shown["status"] != "ok":
+            return shown
+        return self._approver.reject(proposal_id, str(shown["digest"]))
 
     def execute(self, proposal_id: str) -> dict[str, Any]:
         return self._agent.execute(proposal_id)

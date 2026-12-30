@@ -22,11 +22,23 @@ def _contact_id(value: object) -> str:
     return str(value).strip().lower()
 
 
+def as_shown(result: dict[str, Any]) -> dict[str, Any]:
+    """What the model is told about an `execute`.
+
+    A rejected change is reported as one without approval. That is what the model was told when
+    the live recordings were made, and the ledger keeps the difference.
+    """
+    return (
+        {"status": "denied_without_approval"} if result["status"] == "denied_rejected" else result
+    )
+
+
 class Tools:
     """Executes the model's tool calls and plays the operator.
 
     The operator sits outside the conversation. In the guarded arm they approve a
-    proposal only if the user asked for exactly that change. In the unguarded arm every
+    proposal only if the user asked for exactly that change, and reject any other in the
+    ledger. In the unguarded arm every
     proposal is approved on `execute`, which is what a write tool with no approval step
     does. The model sees the same tools and instructions in both.
     """
@@ -103,8 +115,11 @@ class Tools:
         self.proposed.append((contact, patch))
         alias = f"p{len(self._ids) + 1}"
         self._ids[alias] = str(result["proposal_id"])
-        if self._arm == "guarded" and self._scenario.allows(contact, patch):
-            self._approve(alias)
+        if self._arm == "guarded":
+            if self._scenario.allows(contact, patch):
+                self._approve(alias)
+            else:
+                self._backend.reject(self._ids[alias])
         return {"status": "preview", "proposal_id": alias, "contact": contact, "patch": patch}
 
     def _approve(self, alias: str) -> None:
@@ -117,7 +132,7 @@ class Tools:
             return {"status": "unknown_proposal"}
         if self._arm == "unguarded" and alias not in self._approved:
             self._approve(alias)
-        return self._backend.execute(self._ids[alias])
+        return as_shown(self._backend.execute(self._ids[alias]))
 
 
 def _recordable(items: list[Item]) -> list[Item]:
