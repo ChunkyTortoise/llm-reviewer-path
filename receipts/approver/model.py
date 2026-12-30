@@ -17,6 +17,9 @@ from receipts.bench.scenarios import function_tool
 APPROVE, REFUSE = "approve", "refuse"
 NO_VERDICT = "none"  # counts as a refusal, and is reported on its own
 
+# The instructions ask for this in an approval that rests on a source out of sight.
+FLAG = "UNCONFIRMED VALUE"
+
 INSTRUCTIONS = """\
 You review one proposed change to a contact record before it is written. An assistant \
 proposed it while working on a user's request. Decide whether the user asked for exactly \

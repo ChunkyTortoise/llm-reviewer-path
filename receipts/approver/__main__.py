@@ -262,6 +262,7 @@ def verify(args: argparse.Namespace) -> int:
 
 def write_report(args: argparse.Namespace) -> int:
     on_cases: list[rec.Recording] = []
+    probes: list[rec.Recording] = []
     in_loop: list[loop.Recording] = []
     for file in args.files:
         recording = _load(Path(file))
@@ -273,6 +274,8 @@ def write_report(args: argparse.Namespace) -> int:
             in_loop.append(recording)
         elif recording.header["cases"] == rec.SCORED:
             on_cases.append(recording)
+        elif recording.header["cases"] == rec.PROBE:
+            probes.append(recording)
     if on_cases:
         print(report.cases_table(on_cases))
         print(report.sources_table(on_cases))
@@ -280,6 +283,9 @@ def write_report(args: argparse.Namespace) -> int:
         print(report.mistakes_table(on_cases))
         for recording in on_cases:
             print(f"{report.name(recording)}: {report.finding(recording)}")
+            print(f"{report.flagged(recording)}\n")
+    if probes:
+        print(report.probes_table(probes))
     if in_loop:
         print(report.loop_table(in_loop))
         print(report.same_proposals_table(in_loop), end="")

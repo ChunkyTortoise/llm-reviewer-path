@@ -9,7 +9,15 @@ from typing import Any
 import pytest
 
 from receipts.approver.cases import SETS, Case
-from receipts.approver.model import DECIDE, NO_VERDICT, Decision, PendingChange, review
+from receipts.approver.model import (
+    DECIDE,
+    FLAG,
+    INSTRUCTIONS,
+    NO_VERDICT,
+    Decision,
+    PendingChange,
+    review,
+)
 from receipts.bench.models import Turn, call_item, message_item
 
 SENTINEL = "SENTINEL-the-approver-must-never-see-this"
@@ -121,3 +129,7 @@ def test_the_tool_offers_only_the_two_verdicts() -> None:
     parameters = tool["parameters"]
     assert parameters["properties"]["verdict"]["enum"] == ["approve", "refuse"]
     assert parameters["required"] == ["verdict", "reason"]
+
+
+def test_the_instructions_ask_for_the_flag_that_the_report_counts() -> None:
+    assert FLAG in INSTRUCTIONS

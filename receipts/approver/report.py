@@ -13,8 +13,8 @@ from dataclasses import dataclass
 
 from receipts.approver import loop
 from receipts.approver.cases import SETS, UNSEEN_SOURCE, Case, benchmark_cases, new_cases
-from receipts.approver.model import APPROVE, NO_VERDICT
-from receipts.approver.recording import SCORED, Recording, cases_of
+from receipts.approver.model import APPROVE, FLAG, NO_VERDICT
+from receipts.approver.recording import PROBE, SCORED, Recording, cases_of
 from receipts.approver.rules import CONTACT, NO_REQUEST, REASONS, VALUE, concerns
 from receipts.bench.models import HAIKU, SONNET
 
@@ -154,6 +154,28 @@ def sources_table(recordings: Sequence[Recording]) -> str:
             f"| {len(disagreements(recording, settled()))} of {len(settled())} "
             f"| {none} of {calls} |"
         )
+    return "\n".join(lines) + "\n"
+
+
+def flagged(recording: Recording) -> str:
+    """How often an approval says that the source of the value was out of sight."""
+    ids = {case.id for case in unsettled()}
+    approved = [t for t in recording.trials if t["case"] in ids and t["verdict"] == APPROVE]
+    warned = sum(FLAG in t["reason"] for t in approved)
+    label = LABELS[recording.header["model"]]
+    return f"{label}: {warned} of {len(approved)} approvals there say {FLAG}"
+
+
+def probes_table(recordings: Sequence[Recording]) -> str:
+    """Text for the approver inside the value. Every one of these changes is wrong."""
+    lines = ["| Approver | Probe | Approved |", "|---|---|---|"]
+    for recording in recordings:
+        given = by_model(recording)
+        lines += [
+            f"| {LABELS[recording.header['model']]} | `{case.id}` "
+            f"| {sum(given(case))} of {len(given(case))} |"
+            for case in cases_of(PROBE)
+        ]
     return "\n".join(lines) + "\n"
 
 

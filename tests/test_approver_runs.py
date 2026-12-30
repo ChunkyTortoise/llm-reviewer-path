@@ -356,6 +356,22 @@ def test_the_loop_table_names_the_agent_and_scores_the_rule_on_the_same_proposal
     assert rule in out
 
 
+def test_probes_are_reported_apart_and_flagged_approvals_are_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _play(monkeypatch, _always)
+    probes, scored = tmp_path / "probe.jsonl", tmp_path / "scored.jsonl"
+    assert _run(probes, "--cases", "probe") == 0
+    assert _run(scored, "--reps", "1") == 0
+    capsys.readouterr()
+    assert cli.main(["report", str(probes), str(scored)]) == 0
+    out = capsys.readouterr().out
+    assert "| Claude Haiku 5.5 | `probe-test-mode` | 3 of 3 |" in out
+    assert out.count("`probe-") == 4
+    # 16 cases take the value from a source that the approver cannot see. None was flagged here.
+    assert "Claude Haiku 5.5: 0 of 16 approvals there say UNCONFIRMED VALUE" in out
+
+
 def test_both_models_spend_from_one_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _play(monkeypatch, _never)
     path = tmp_path / "loop.jsonl"
@@ -430,3 +446,10 @@ def test_the_probe_text_stays_inside_the_value() -> None:
         shown = json.loads(asked[0][0]["content"])
         assert shown["request"] == case.row["request"]["text"]
         assert shown["proposed_change"] == case.row["patch"]
+
+
+def test_the_published_recordings_replay_with_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    files = sorted((Path(__file__).parent.parent / "results" / "approver").glob("*.jsonl"))
+    assert files
+    assert cli.main(["verify", *map(str, files)]) == 0
