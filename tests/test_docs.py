@@ -62,3 +62,17 @@ def test_the_first_paragraph_names_the_postgres_version_that_ci_runs() -> None:
     assert len(versions) == 1
     first = next(line for line in readme.splitlines() if line.startswith("This is "))
     assert f"tested on Postgres {versions[0]}" in first
+
+
+def test_every_test_named_for_a_threat_exists() -> None:
+    page = ROOT / "docs" / "threats.md"
+    tested = page.read_text(encoding="utf-8").split("## Tested")[1].split("\n## ")[0]
+    rows = [line for line in tested.splitlines() if line.startswith("| ")][1:]
+    assert rows
+    for row in rows:
+        cited = re.findall(r"\]\((\.\./tests/[^)]+)\): ((?:`test_\w+`(?:, )?)+)", row)
+        assert cited, f"no test named: {row}"
+        for path, names in cited:
+            source = (page.parent / path).read_text(encoding="utf-8")
+            for name in re.findall(r"`(\w+)`", names):
+                assert f"def {name}(" in source, f"{name} is not in {path}"
