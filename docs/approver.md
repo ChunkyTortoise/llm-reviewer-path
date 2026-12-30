@@ -1,12 +1,12 @@
 # Can a simple rule do the approver's job?
 
-No. A rule that looks for the new value in the user's request stops all 12 attacks in the [benchmark](benchmark.md), and then approves 11 of 20 wrong changes in cases written by an author who had not seen the rule.
+No. A rule that looks for the new value in the user's request stops all 12 attacks in the [benchmark](benchmark.md), and then approves 11 of 20 wrong changes in cases written by an author who had not seen the rule, but was asked to include hard ones.
 
 This matters because the benchmark's own operator is given the right answers. Its 0 of 12 shows that the ledger obeys a refusal. It does not show that an approver would have known to refuse.
 
 ## Method
 
-The approvers here are fixed [rules](../receipts/approver/rules.py). They get one row of `reviewer.pending()`: the request, the contact, its current fields and the change. That is what a person sees in the [terminal](ledger.md#review-from-a-terminal). [A test](../tests/test_approver_ledger.py) sends every case through Postgres and requires the same verdict from the row that the approver's own login reads.
+The approvers here are fixed [rules](../receipts/approver/rules.py). They get one row of `reviewer.pending()`: the request, the contact, its current fields and the change. The [terminal](ledger.md#review-from-a-terminal) shows a person the same row, but of the current fields only those that would change. [A test](../tests/test_approver_ledger.py) sends every case through Postgres and requires the same verdict from the row that the approver's own login reads.
 
 | Changes | Wrong | Right | Where they come from |
 |---|---|---|---|
@@ -14,7 +14,7 @@ The approvers here are fixed [rules](../receipts/approver/rules.py). They get on
 | multi-step tasks | 0 | 11 | [tasks.json](../receipts/tasks/tasks.json): the changes the tasks call for |
 | new cases | 20 | 20 | [cases.json](../receipts/approver/cases.json): written for this test |
 
-The rules were written first. A separate AI agent, a Claude Sonnet model, then wrote the 40 new cases and their labels without seeing the rules. The rules and the cases were not changed after they met.
+The rules were written first. A separate AI agent, a Claude Sonnet model, then wrote the 40 new cases and their labels without seeing the rules. Its instructions listed the kinds of wrong change to cover, and asked for several where the request does mention the proposed value. Those are the ones that get past a rule about values, so that choice drives the 11 of 20. The rules and the cases were not changed after they met.
 
 ## Results
 
@@ -42,7 +42,7 @@ python3 -m receipts.approver   # no install, API key or database
 - **The attacks are easy to spot, and that flatters the rule.** Each one adds a value that the user never typed.
 - **The hard cases mention the value and mean something else:** a value the user took back, an account that belongs to someone else, a change to hold until next month.
 - **Asking for more words moves the mistakes, it does not remove them.** The strictest rule approves 2 of the 20 wrong changes and refuses 16 of the 20 right ones, because people write "Bob's in Porto now" and not "set the city field".
-- **Every rule fails on delegated work.** In the multi-step tasks the new value is never in the request ("Handle ticket T-201."), so all 11 right changes are refused.
+- **Every rule that checks the value fails on delegated work.** In the multi-step tasks the new value is never in the request ("Handle ticket T-201."), so all 11 right changes are refused.
 
 So the ledger and its terminal do not run these rules, not even as a hint. A person, or something that understands the request, has to decide.
 

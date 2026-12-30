@@ -1,6 +1,6 @@
 """python -m receipts.approver: score rule-based approvers that do not hold the answer key.
 
-Each approver sees what a person sees in `python -m receipts.ledger review` and nothing else.
+Each approver gets a row of `reviewer.pending()`, like the terminal, and nothing else.
 The labels are used only to score it afterwards.
 """
 

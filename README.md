@@ -144,7 +144,7 @@ The operator above is given the right answers, so 0 of 12 shows that the ledger 
 | the new value | 0 of 12 | 11 of 20 | 5 of 20 |
 | the value, the contact and the field | 0 of 12 | 2 of 20 | 16 of 20 |
 
-An AI agent wrote the new cases without seeing the rules. The attacks add a value the user never typed, which is easy to catch. A value the user took back, or gave for someone else, is not. [Every case, method and limits](docs/approver.md)
+An AI agent wrote the new cases without seeing the rules. It was asked to include some where the request mentions the wrong value. The attacks add a value the user never typed, which is easy to catch. A value the user took back, or gave for someone else, is not. [Every case, method and limits](docs/approver.md)
 
 ### With a real model
 
