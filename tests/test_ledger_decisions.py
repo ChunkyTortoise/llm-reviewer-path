@@ -453,6 +453,93 @@ def test_provisioning_refuses_when_the_other_group_cannot_be_revoked(
             conn.execute(f"DROP ROLE {grantor}".encode())
 
 
+GROUP = "reviewer_agent"
+ON_DATABASE = (
+    "DO $$ BEGIN EXECUTE format('{} ON DATABASE %I {} reviewer_agent', current_database()); END $$"
+)
+
+
+@pytest.fixture
+def new_login(ledger: Ledger) -> Iterator[str]:
+    """A login name nobody has used, plus a role for the group to be put in."""
+    name = f"ledger_test_new_{uuid.uuid4().hex[:8]}"
+    with psycopg.connect(ledger.db.owner_dsn, autocommit=True) as conn:
+        conn.execute("CREATE ROLE ledger_test_other NOLOGIN")
+        yield name
+        conn.execute("DROP ROLE ledger_test_other")
+        conn.execute(f"DROP ROLE IF EXISTS {name}".encode())
+
+
+@pytest.mark.parametrize(
+    ("change", "undo"),
+    [
+        (f"ALTER ROLE {GROUP} LOGIN", f"ALTER ROLE {GROUP} NOLOGIN"),
+        (f"ALTER ROLE {GROUP} CREATEROLE", f"ALTER ROLE {GROUP} NOCREATEROLE"),
+        (f"GRANT ledger_test_other TO {GROUP}", f"REVOKE ledger_test_other FROM {GROUP}"),
+        (
+            f"GRANT UPDATE (fields) ON reviewer.contacts TO {GROUP}",
+            f"REVOKE UPDATE (fields) ON reviewer.contacts FROM {GROUP}",
+        ),
+        (
+            f"GRANT EXECUTE ON FUNCTION reviewer.approve(uuid, text, interval) TO {GROUP}",
+            f"REVOKE EXECUTE ON FUNCTION reviewer.approve(uuid, text, interval) FROM {GROUP}",
+        ),
+        (
+            f"GRANT EXECUTE ON FUNCTION reviewer.execute(uuid) TO {GROUP} WITH GRANT OPTION",
+            f"REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION reviewer.execute(uuid) FROM {GROUP}",
+        ),
+        (
+            f"GRANT CREATE ON SCHEMA reviewer TO {GROUP}",
+            f"REVOKE CREATE ON SCHEMA reviewer FROM {GROUP}",
+        ),
+        (
+            f"CREATE SCHEMA ledger_test_owned AUTHORIZATION {GROUP}",
+            "DROP SCHEMA ledger_test_owned",
+        ),
+        (  # an allowed name, but not the function that schema.sql made
+            "CREATE FUNCTION reviewer.execute(text) RETURNS text LANGUAGE sql AS 'SELECT $1';"
+            f"GRANT EXECUTE ON FUNCTION reviewer.execute(text) TO {GROUP}",
+            "DROP FUNCTION reviewer.execute(text)",
+        ),
+        (ON_DATABASE.format("GRANT CREATE", "TO"), ON_DATABASE.format("REVOKE CREATE", "FROM")),
+    ],
+)
+def test_provisioning_refuses_a_group_with_other_rights(
+    ledger: Ledger, new_login: str, change: str, undo: str
+) -> None:
+    with psycopg.connect(ledger.db.owner_dsn, autocommit=True) as conn:
+        conn.execute(change.encode())
+        try:
+            with pytest.raises(ValueError, match=GROUP):
+                ledger.owner.create_login(new_login, GROUP)
+        finally:
+            conn.execute(undo.encode())
+        made = conn.execute("SELECT count(*) FROM pg_roles WHERE rolname = %s", (new_login,))
+        assert made.fetchone() == (0,)
+    ledger.owner.create_login(new_login, GROUP)  # allowed again once the extra right is gone
+
+
+def test_provisioning_refuses_a_group_with_a_table_grant_in_another_database(
+    ledger: Ledger, empty_database: str, new_login: str
+) -> None:
+    with psycopg.connect(empty_database, autocommit=True) as conn:
+        conn.execute("CREATE TABLE public.elsewhere (id int)")
+        conn.execute(f"GRANT UPDATE ON public.elsewhere TO {GROUP}".encode())
+        with pytest.raises(ValueError, match=GROUP):
+            ledger.owner.create_login(new_login, GROUP)
+
+
+def test_provisioning_accepts_a_group_that_may_connect(ledger: Ledger, new_login: str) -> None:
+    """An owner who takes CONNECT away from everyone has to give it back to the groups."""
+    with psycopg.connect(ledger.db.owner_dsn, autocommit=True) as conn:
+        conn.execute(ON_DATABASE.format("GRANT CONNECT", "TO").encode())
+        try:
+            dsn = ledger.owner.create_login(new_login, GROUP)
+        finally:
+            conn.execute(ON_DATABASE.format("REVOKE CONNECT", "FROM").encode())
+    psycopg.connect(dsn).close()
+
+
 # Upgrades and a migrating role that is not a superuser, as on a hosted Postgres
 
 
