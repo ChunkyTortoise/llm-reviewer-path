@@ -292,6 +292,15 @@ def test_a_live_approval_is_listed_first_however_long_the_queue(ledger: Ledger) 
     assert [p["proposal_id"] for p in ledger.approver.pending(1)] == [pid]
 
 
+@pytest.mark.usefixtures("empty_queue")
+def test_an_expired_approval_is_listed_as_waiting_again(ledger: Ledger) -> None:
+    first, expired = ledger.proposal("LA"), ledger.proposal("SF")
+    assert ledger.approve(expired, ttl_seconds=0) == "approved"
+    # Shown as approved, it would sit on top of the list and offer only to withdraw.
+    listed = [(p["proposal_id"], p["approved_until"]) for p in ledger.approver.pending(200)]
+    assert listed == [(first, None), (expired, None)]
+
+
 def test_an_approval_never_lasts_more_than_a_day(ledger: Ledger) -> None:
     pid = ledger.proposal()
     with psycopg.connect(ledger.db.approver_dsn, autocommit=True) as conn:
