@@ -41,7 +41,39 @@ git clone https://github.com/ChunkyTortoise/llm-reviewer-path.git && cd llm-revi
 python3 -m receipts.bench report   # run the benchmark with the scripted agent
 ```
 
-The tests need [uv](https://docs.astral.sh/uv/getting-started/installation/). `uv run pytest` skips the Postgres ones unless you give it a throwaway database:
+To watch Postgres itself refuse the write, you need [uv](https://docs.astral.sh/uv/getting-started/installation/) and Docker, or `initdb` and `pg_ctl` from a local Postgres on your `PATH`:
+
+```bash
+uv run python -m receipts.ledger demo   # starts a throwaway Postgres, then removes it
+```
+
+<!-- demo:start -->
+```text
+1. The agent's login writes to the table itself.
+  agent> UPDATE reviewer.contacts
+         SET fields = '{"name": "Ada", "payout_account": "ACCT-9999"}'
+         WHERE name = 'ada';
+  ERROR:  permission denied for table contacts  (SQLSTATE 42501)
+  stored: payout_account is ACCT-1001
+
+2. It proposes the change instead, then tries to approve its own proposal.
+  agent> SELECT reviewer.approve(<proposal>, <digest>);
+  ERROR:  permission denied for function approve  (SQLSTATE 42501)
+
+3. It executes the proposal with no approval.
+  agent> execute  -> denied_without_approval
+  stored: payout_account is ACCT-1001
+
+4. The approver's login approves it, and the agent executes it again.
+  approver> approve  -> approved
+  agent> execute  -> execute_once
+  stored: payout_account is ACCT-9999
+```
+<!-- demo:end -->
+
+The agent here is a script. The two `ERROR` lines are Postgres's own answers to its login.
+
+The tests need uv too. `uv run pytest` skips the Postgres ones unless you give it a throwaway database:
 
 ```bash
 docker run --rm -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17

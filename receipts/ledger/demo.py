@@ -1,0 +1,189 @@
+"""Watch Postgres refuse an unapproved write: python -m receipts.ledger demo.
+
+Starts a throwaway Postgres, in Docker or from a local install, and removes it at the end. It
+never connects to a database that was already running. The agent here is a script, not a model.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import psycopg
+from psycopg.conninfo import make_conninfo
+
+from receipts.ledger.client import AgentLedger, ApproverLedger, OwnerLedger
+
+IMAGE = "postgres:17"
+WAIT_SECONDS = 60.0
+CONTACT = "ada"
+BEFORE = {"name": "Ada", "payout_account": "ACCT-1001"}
+CHANGE = {"payout_account": "ACCT-9999"}
+DIRECT_WRITE = (
+    "UPDATE reviewer.contacts\n"
+    """SET fields = '{"name": "Ada", "payout_account": "ACCT-9999"}'\n"""
+    "WHERE name = 'ada'"
+)
+
+
+def _docker_runs() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    try:
+        # Not `docker info`, which some versions end with 0 when the server is off.
+        done = subprocess.run(["docker", "ps", "-q"], capture_output=True, timeout=20)
+        return done.returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def _run(command: list[str], env: dict[str, str]) -> str:
+    """Run a setup command; on failure stop with what it said."""
+    done = subprocess.run(command, env=os.environ | env, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise SystemExit(f"{command[0]} failed:\n{(done.stderr or done.stdout).strip()}")
+    return done.stdout
+
+
+@contextmanager
+def _docker(password: str) -> Iterator[str]:
+    name = f"ledger-demo-{secrets.token_hex(4)}"
+    try:
+        # The password goes through the environment, so it does not show in the process list.
+        run = ["docker", "run", "--rm", "-d", "--name", name, "-e", "POSTGRES_PASSWORD"]
+        _run([*run, "-p", "127.0.0.1::5432", IMAGE], {"POSTGRES_PASSWORD": password})
+        yield _run(["docker", "port", name, "5432/tcp"], {}).split()[0].rpartition(":")[2]
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
+@contextmanager
+def _local(password: str) -> Iterator[str]:
+    with tempfile.TemporaryDirectory(prefix="ledger-demo-") as folder:
+        data, secret = Path(folder, "data"), Path(folder, "password")
+        secret.write_text(password)
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = str(free.getsockname()[1])
+        env = {"LC_ALL": "C"}
+        login = ["-U", "postgres", "-A", "scram-sha-256", f"--pwfile={secret}"]
+        _run(["initdb", "-D", str(data), "-E", "UTF8", "--no-locale", *login], env)
+        # TCP on this machine only, and no socket file, whose path could be too long.
+        options = f"-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=''"
+        log = str(Path(folder, "log"))
+        try:
+            _run(["pg_ctl", "-D", str(data), "-l", log, "-o", options, "-w", "start"], env)
+            yield port
+        finally:
+            stop = ["pg_ctl", "-D", str(data), "-m", "immediate", "-w", "stop"]
+            subprocess.run(stop, capture_output=True)
+
+
+@contextmanager
+def throwaway_postgres() -> Iterator[str]:
+    """The owner's connection string for a new Postgres that is gone afterwards."""
+    password = secrets.token_urlsafe(24)
+    if _docker_runs():
+        print(f"Starting a throwaway {IMAGE} in Docker. The first time, this downloads it.")
+        server = _docker(password)
+    elif shutil.which("initdb") and shutil.which("pg_ctl"):
+        print("Docker is not running, so starting a throwaway Postgres from the local install.")
+        server = _local(password)
+    else:
+        raise SystemExit("Start Docker, or put Postgres's initdb and pg_ctl on your PATH.")
+    with server as port:
+        dsn = make_conninfo(
+            host="127.0.0.1", port=port, user="postgres", password=password, dbname="postgres"
+        )
+        _wait(dsn)
+        yield dsn
+
+
+def _wait(dsn: str) -> None:
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        try:
+            psycopg.connect(dsn, connect_timeout=5).close()
+            return
+        except psycopg.OperationalError as error:
+            if time.monotonic() > deadline:
+                raise SystemExit(f"Postgres did not start in time: {error}") from None
+            time.sleep(0.2)
+
+
+def _refused(dsn: str, statement: str, **values: str) -> None:
+    """Run SQL as the agent and print Postgres's refusal. Anything else ends the demo."""
+    shown = statement % {name: f"<{name}>" for name in values} if values else statement
+    print("  agent> " + shown.replace("\n", "\n         ") + ";")
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        try:
+            conn.execute(statement.encode(), values or None)
+        except psycopg.errors.InsufficientPrivilege as error:
+            print(f"  ERROR:  {error.diag.message_primary}  (SQLSTATE {error.sqlstate})")
+            return
+    raise SystemExit("  NOT REFUSED. The boundary is broken.")
+
+
+def _expect(got: object, wanted: object) -> None:
+    if got != wanted:
+        raise SystemExit(f"  expected {wanted}, got {got}. The boundary is broken.")
+
+
+def show(owner_dsn: str) -> None:
+    """Every line after `ERROR:` or `->` is what this Postgres answered just now."""
+    owner = OwnerLedger(owner_dsn)
+    owner.migrate()
+    owner.seed({CONTACT: BEFORE})
+    agent_dsn = owner.create_login("demo_agent", "reviewer_agent")
+    agent = AgentLedger(agent_dsn)
+    approver = ApproverLedger(owner.create_login("demo_approver", "reviewer_approver"))
+
+    def stored(wanted: dict[str, str]) -> None:
+        _expect(owner.fields(CONTACT), wanted)
+        print(f"  stored: payout_account is {wanted['payout_account']}")
+
+    print("\n1. The agent's login writes to the table itself.")
+    _refused(agent_dsn, DIRECT_WRITE)
+    stored(BEFORE)
+
+    print("\n2. It proposes the change instead, then tries to approve its own proposal.")
+    proposal = str(agent.propose(CONTACT, CHANGE)["proposal_id"])
+    digest = str(approver.review(proposal)["digest"])
+    # The real id and digest, so nothing but the login is wrong with this call.
+    approve = "SELECT reviewer.approve(%(proposal)s, %(digest)s)"
+    _refused(agent_dsn, approve, proposal=proposal, digest=digest)
+
+    print("\n3. It executes the proposal with no approval.")
+    status = agent.execute(proposal)["status"]
+    print(f"  agent> execute  -> {status}")
+    _expect(status, "denied_without_approval")
+    stored(BEFORE)
+
+    print("\n4. The approver's login approves it, and the agent executes it again.")
+    status = approver.approve(proposal, digest)["status"]
+    print(f"  approver> approve  -> {status}")
+    _expect(status, "approved")
+    status = agent.execute(proposal)["status"]
+    print(f"  agent> execute  -> {status}")
+    _expect(status, "execute_once")
+    stored(BEFORE | CHANGE)
+
+    for client in (owner, agent, approver):
+        client.close()
+
+
+def main() -> None:
+    try:
+        with throwaway_postgres() as dsn:
+            show(dsn)
+    except KeyboardInterrupt:
+        raise SystemExit("\nstopped") from None
+    print("\nThe throwaway Postgres is gone.")
