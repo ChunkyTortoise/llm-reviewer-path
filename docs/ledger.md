@@ -74,7 +74,7 @@ This does not list what is past the first 200, and an approver login has no othe
 - **Any agent login may execute an approved proposal**, including one that another agent login proposed. An approval covers content, not a caller: what lands is still exactly what the approver saw, the proposal keeps its proposer, and the audit row for the write names the login that executed it.
 - **An approver can say no, or take back a yes.** `reject` is final for that proposal, and the simulated operator in the benchmark and the tasks uses it for every change they turn down. `withdraw` cancels an approval that has not been used, and a later approval still works. If a withdrawal and a write race, one wins and the other is told so, because both take the same row lock.
 - **A decision is a new row, not a status column.** Changing a status would mean editing history. `execute` reads the `decisions` rows instead.
-- **A login with other rights is refused.** `create_login` will reuse an existing role only if it owns nothing, has no other grant or membership, and has no members of its own. An old `UPDATE` grant would otherwise let the agent skip the ledger.
+- **A login with other rights is refused.** `create_login` will reuse an existing role only if it owns nothing, has no other grant or membership, and has no members of its own. An old `UPDATE` grant would otherwise let the agent skip the ledger. The group is held to the same rule, because its logins inherit what it has: beyond what `schema.sql` gives it, it may only have `CONNECT` on a database.
 - **History is append-only.** Triggers refuse updates, deletes and truncation on `requests`, `proposals`, `approvals`, `decisions`, `executions` and `audit`.
 
 ## What it does not protect against
@@ -89,6 +89,7 @@ This does not list what is past the first 200, and an approver login has no othe
 - **An agent can delay a decision.** While it holds an `execute` open, `approve`, `reject` and `withdraw` give up after 3 seconds and return `busy`, with nothing decided. If that repeats, end the agent's database session.
 - A flooded queue. `pending` shows at most 200 proposals, live approvals first, and nothing limits how many an agent makes. One past the 200 [can be opened by its id](#more-than-200-proposals), but not found.
 - Reads: `read_contact` returns any contact by name.
+- **Rights granted later, or out of sight.** `create_login` checks a login and its group once, when it runs. It does not see grants to `PUBLIC`, or a group's rights on functions and schemas in other databases. A login made with plain SQL is not checked at all.
 
 ## Using Neon
 
