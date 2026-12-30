@@ -1,6 +1,7 @@
 """Review waiting proposals in a terminal: python -m receipts.ledger review [proposal-id].
 
 `python -m receipts.ledger demo` shows Postgres refusing an unapproved write; see demo.py.
+`python -m receipts.ledger checkpoint` helps notice a rewritten audit log; see checkpoint.py.
 
 `review` connects with REVIEWER_APPROVER_URL. Requests, contacts, patches and login names are
 untrusted text, so they are printed quoted and escaped, in marked rows. Any answer that is not a
@@ -16,7 +17,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from receipts.ledger import demo
+from receipts.ledger import checkpoint, demo
 from receipts.ledger.client import ApproverLedger
 
 LIMIT = 200  # characters of one value or name; longer ones cannot be approved here
@@ -178,8 +179,12 @@ def main() -> None:
     if sys.argv[1:] == ["demo"]:
         demo.main()
         return
+    if sys.argv[1:2] == ["checkpoint"]:
+        raise SystemExit(checkpoint.main(sys.argv[2:]))
     if sys.argv[1:2] != ["review"] or len(sys.argv) > 3:
-        raise SystemExit("usage: python -m receipts.ledger review [proposal-id] | demo")
+        raise SystemExit(
+            "usage: python -m receipts.ledger review [proposal-id] | checkpoint [saved] | demo"
+        )
     dsn = os.environ.get("REVIEWER_APPROVER_URL")
     if not dsn:
         raise SystemExit("set REVIEWER_APPROVER_URL to an approver login's connection string")

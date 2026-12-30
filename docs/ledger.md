@@ -63,6 +63,31 @@ REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review <proposal-id>
 
 This does not list what is past the first 200, and an approver login has no other way to find those ids. For a proposal that is not in the list, the command cannot tell whether it is already approved, written, rejected or out of date, and says so. The database still checks all of that: an approval of an out-of-date proposal is recorded, but `execute` refuses to write it.
 
+## Notice a rewritten audit log
+
+The schema owner can turn off the append-only triggers and edit the audit log. A checkpoint does not stop that, but it can show it later:
+
+```bash
+REVIEWER_OWNER_URL=... uv run python -m receipts.ledger checkpoint           # prints v1:<row>:<hash>
+REVIEWER_OWNER_URL=... uv run python -m receipts.ledger checkpoint <saved>
+```
+
+The first command hashes every audit row so far. Save its output where the schema owner cannot change it. The second hashes the same rows again and compares:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The rows up to that one are unchanged. Later rows are not looked at |
+| 1 | It prints `CHANGED`. A row up to that one was edited, added or deleted, or the checkpoint is from another database or has a wrong digit |
+| 2 | It could not check, for example because the database is down or the saved text is not a checkpoint |
+
+In a script, look for `CHANGED` as well as the code: Python also exits with 1 when it cannot start the command, for example because a package is missing.
+
+To move on to a newer checkpoint, take the new one first and then check the old one. In the other order, an edit between the two commands would end up inside the new checkpoint.
+
+Taking a checkpoint needs a moment with no open write to the audit log and no vacuum of it. It tries for 5 seconds and then gives up. Other writes do not queue behind it while it tries, only for the moment in which it reads the last row number. An agent that holds a transaction open can make it give up. Checking a saved one does not need this. Both read the whole log up to that row.
+
+[What it cannot show](#what-it-does-not-protect-against) is listed below.
+
 ## Design decisions
 
 - **An approval is a row, not a token.** The in-process [`ActionLoop`](../receipts/hard_action/loop.py) hands out a signed token, which something must then carry. Here nothing is carried, so nothing can be leaked or forged.
@@ -82,7 +107,7 @@ This does not list what is past the first 200, and an approver login has no othe
 - A careless approver, or an approver login used by the agent's own service.
 - **An agent that cites the wrong request.** It can cite any request whose id it has been given, more than once, or cite none. It cannot list requests, ids are random, and the approver sees the text, who recorded it and when. Nothing checks that the change matches the text: that is the approver's job.
 - A request that already holds hostile text, for example because the user pasted it, or an intake login used by the agent's own service.
-- The schema owner or a superuser. The audit log is append-only, not tamper-evident.
+- **The schema owner or a superuser.** They can write to a contact directly, or turn off a trigger and rewrite history. [A saved checkpoint](#notice-a-rewritten-audit-log) shows an edit to the audit rows it covers, as far as the database answers honestly: an owner who keeps the old rows can show those to the check and other rows to everyone else. It does not show an edit made before it was taken, to later rows, to any other table, or one that was undone before the check. It cannot say which row changed, and it is worth nothing if the owner can replace the saved copy.
 - Values that are valid text but wrong. The patch check covers shape and field names, not meaning.
 - **Audit rows for reads and refusals can be rolled back.** The agent client commits each call, but an agent running its own SQL can wrap calls in a transaction and roll it back, which hides the probing. It cannot hide a write this way, because the write is undone too.
 - **Expiry is checked inside `execute`, not at commit.** It is checked again once `execute` holds the contact's lock, so waiting does not extend an approval. But an agent holding a transaction open can commit an approved change after it expires, and can block work on that contact meanwhile, including a withdrawal. Only content the approver really approved can land.
@@ -97,7 +122,7 @@ This does not list what is past the first 200, and an approver login has no othe
 - The intake, agent and approver logins can use the **pooled** host (`-pooler`). Each call is one statement and keeps no session state. The tests use direct connections, so this is by design rather than tested.
 - Create the logins with SQL, as `create_login` does. Neon adds roles made in its console or API to `neon_superuser`, which would defeat the separation.
 
-[`neon.yml`](../.github/workflows/neon.yml) runs the ledger tests on a fresh Neon branch and deletes it afterwards. It is skipped until the repository has a `NEON_PROJECT_ID` variable and a `NEON_API_KEY` secret. The main CI job runs the same tests on a Postgres container on every push.
+[`neon.yml`](../.github/workflows/neon.yml) runs some of the ledger tests on a fresh Neon branch and deletes it afterwards. It is skipped until the repository has a `NEON_PROJECT_ID` variable and a `NEON_API_KEY` secret. The main CI job runs all of them on a Postgres container on every push.
 
 ## Run the tests locally
 
@@ -106,4 +131,4 @@ docker run --rm -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:54
 LEDGER_TEST_DATABASE_URL=postgresql://postgres:local-only@localhost/postgres uv run pytest
 ```
 
-Use a throwaway database: the tests create a `reviewer` schema and a few login roles.
+Use a throwaway database: the tests create a `reviewer` schema, a few login roles and some short-lived databases.

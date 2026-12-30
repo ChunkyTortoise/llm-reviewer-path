@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from psycopg.conninfo import make_conninfo
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 Fields = Mapping[str, str]
+SETTLE_SECONDS = 5.0  # how long a checkpoint tries to find no write open
 
 
 class _Client:
@@ -267,3 +269,35 @@ class OwnerLedger(_Client):
             "SELECT actor, kind FROM reviewer.audit WHERE target = %s ORDER BY seq", (target,)
         ).fetchall()
         return [(actor, kind) for actor, kind in rows]
+
+    def last_audit_row(self) -> int | None:
+        """The last row number, once no open transaction can still add a lower one.
+
+        Row numbers are given out before the commit, so a higher one can be visible first. This
+        lock is only free when no write or vacuum is open. It is tried again rather than waited
+        for, because new writes would wait behind it, and an approver's decision gives up after 3
+        seconds.
+        """
+        deadline = time.monotonic() + SETTLE_SECONDS
+        while True:
+            try:
+                with self._conn.transaction():
+                    self._conn.execute("LOCK TABLE reviewer.audit IN SHARE MODE NOWAIT")
+                    row = self._conn.execute("SELECT max(seq) FROM reviewer.audit").fetchone()
+                return None if row is None else row[0]
+            except psycopg.errors.LockNotAvailable:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.02)
+
+    def audit_rows(self, last: int) -> Iterator[tuple[int | str | None, ...]]:
+        """Every column of the rows up to `last`, in order, in any time zone and date style."""
+        with self._conn.cursor() as cursor:
+            yield from cursor.stream(
+                """
+                SELECT seq, extract(epoch FROM at)::text, actor, kind, proposal_id::text, target,
+                    patch::text
+                FROM reviewer.audit WHERE seq <= %s ORDER BY seq
+                """,
+                (last,),
+            )
