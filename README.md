@@ -113,7 +113,7 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 
 [How the ledger works, and what it does not protect against](docs/ledger.md)
 
-[Each threat with its test, and the ones with none](docs/threats.md)
+[Each threat with its test, and what is not stopped or not tested](docs/threats.md)
 
 ## Benchmark
 
