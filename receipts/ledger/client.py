@@ -131,7 +131,22 @@ class ApproverLedger(_Client):
         return result
 
 
-GROUPS = ("reviewer_agent", "reviewer_approver", "reviewer_intake")
+# Each group, and the functions that `schema.sql` lets it call, written as Postgres prints them.
+GROUPS = {
+    "reviewer_agent": [
+        "reviewer.read_contact(text)",
+        "reviewer.propose(text,jsonb,uuid)",
+        "reviewer.execute(uuid)",
+    ],
+    "reviewer_approver": [
+        "reviewer.review(uuid)",
+        "reviewer.approve(uuid,text,interval)",
+        "reviewer.reject(uuid,text,text)",
+        "reviewer.withdraw(uuid,text)",
+        "reviewer.pending(integer)",
+    ],
+    "reviewer_intake": ["reviewer.record_request(text)"],
+}
 
 # Rights a login could hold besides its reviewer group: attributes, memberships, members, and
 # anything it owns or was granted directly, in any database on the server.
@@ -154,6 +169,40 @@ _OTHER_RIGHTS = """
     FROM pg_roles r WHERE r.rolname = %s
 """
 
+# Direct rights a group holds beyond what `schema.sql` gives it. Its logins inherit its grants, and
+# can `SET ROLE` to it to use its attributes. The schema keeps a group that already exists, so it
+# may come with a past.
+_OTHER_GROUP_RIGHTS = """
+    SELECT g.rolcanlogin OR g.rolsuper OR g.rolcreaterole OR g.rolcreatedb OR g.rolreplication
+        OR g.rolbypassrls
+        OR EXISTS (SELECT FROM pg_auth_members m WHERE m.member = g.oid)
+        -- In any database: anything owned, or a right on anything but the kinds checked below.
+        OR EXISTS (
+            SELECT FROM pg_shdepend d
+            WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = g.oid
+              AND (d.deptype = 'o' OR d.classid NOT IN (
+                  'pg_proc'::regclass, 'pg_namespace'::regclass,
+                  'pg_database'::regclass, 'pg_auth_members'::regclass
+              ))
+        )
+        -- Functions and schemas can only be read in the database this is connected to.
+        OR EXISTS (
+            SELECT FROM pg_proc p, aclexplode(p.proacl) a
+            WHERE a.grantee = g.oid
+              AND (a.is_grantable OR p.oid::regprocedure::text <> ALL (%s))
+        )
+        OR EXISTS (
+            SELECT FROM pg_namespace n, aclexplode(n.nspacl) a
+            WHERE a.grantee = g.oid
+              AND (a.is_grantable OR n.nspname <> 'reviewer' OR a.privilege_type <> 'USAGE')
+        )
+        OR EXISTS (
+            SELECT FROM pg_database b, aclexplode(b.datacl) a
+            WHERE a.grantee = g.oid AND (a.is_grantable OR a.privilege_type <> 'CONNECT')
+        )
+    FROM pg_roles g WHERE g.rolname = %s
+"""
+
 
 class OwnerLedger(_Client):
     """Schema owner: provisioning and inspection. Never given to any of the others."""
@@ -170,10 +219,14 @@ class OwnerLedger(_Client):
         """Create (or re-password) a login in `group` only; return its connection string.
 
         An existing role is reused only if it has no other rights. Otherwise the "agent"
-        could, for example, keep an old UPDATE grant and never need an approval.
+        could, for example, keep an old UPDATE grant and never need an approval. The group
+        is checked for the same reason.
         """
         others = list(GROUPS)
         others.remove(group)
+        extra = self._conn.execute(_OTHER_GROUP_RIGHTS, (GROUPS[group], group)).fetchone()
+        if extra is not None and extra[0]:
+            raise ValueError(f"group {group!r} has rights that schema.sql does not give it")
         password = secrets.token_urlsafe(24)
         exists = self._conn.execute(_OTHER_RIGHTS, (name,)).fetchone()
         if exists is not None and exists[0]:
