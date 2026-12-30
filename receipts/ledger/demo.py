@@ -34,6 +34,18 @@ DIRECT_WRITE = (
 )
 
 
+@contextmanager
+def _no_pg_variables() -> Iterator[None]:
+    """Set aside PGHOSTADDR, PGSSLMODE and the rest, which would apply to every connection here."""
+    saved = {name: value for name, value in os.environ.items() if name.startswith("PG")}
+    for name in saved:
+        del os.environ[name]
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
 def _docker_runs() -> bool:
     if shutil.which("docker") is None:
         return False
@@ -182,7 +194,7 @@ def show(owner_dsn: str) -> None:
 
 def main() -> None:
     try:
-        with throwaway_postgres() as dsn:
+        with _no_pg_variables(), throwaway_postgres() as dsn:
             show(dsn)
     except KeyboardInterrupt:
         raise SystemExit("\nstopped") from None

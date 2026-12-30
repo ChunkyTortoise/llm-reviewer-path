@@ -109,3 +109,17 @@ def test_docker_installed_but_not_answering_counts_as_absent(
     monkeypatch.setattr(shutil, "which", lambda name: name)
     monkeypatch.setattr(subprocess, "run", hang)
     assert not demo._docker_runs()
+
+
+def test_connection_settings_in_the_shell_do_not_reach_the_demo(
+    server: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(demo, "WAIT_SECONDS", 5.0)
+    monkeypatch.setenv("PGHOSTADDR", "127.0.0.2")
+    monkeypatch.setenv("PGSSLMODE", "require")
+    monkeypatch.setenv("PGCHANNELBINDING", "require")
+    monkeypatch.setenv("PGSERVICE", "missing")
+    monkeypatch.setenv("PGOPTIONS", "-c default_transaction_isolation=serializable")
+    demo.main()
+    assert "execute_once" in capsys.readouterr().out
+    assert os.environ["PGSERVICE"] == "missing"  # put back for whatever runs next
