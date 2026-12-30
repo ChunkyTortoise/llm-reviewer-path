@@ -77,14 +77,14 @@ The first command hashes every audit row so far. Save its output where the schem
 | Exit code | Meaning |
 |---|---|
 | 0 | The rows up to that one are unchanged. Later rows are not looked at |
-| 1 | It prints `CHANGED`. A row up to that one was edited, added or deleted, or the checkpoint is from another database or was copied wrong |
+| 1 | It prints `CHANGED`. A row up to that one was edited, added or deleted, or the checkpoint is from another database or has a wrong digit |
 | 2 | It could not check, for example because the database is down or the saved text is not a checkpoint |
 
 In a script, look for `CHANGED` as well as the code: Python also exits with 1 when it cannot start the command, for example because a package is missing.
 
 To move on to a newer checkpoint, take the new one first and then check the old one. In the other order, an edit between the two commands would end up inside the new checkpoint.
 
-Taking a checkpoint needs a moment with no open write to the audit log. It tries for 5 seconds, without making other writes queue, and then gives up. An agent that holds a transaction open can cause that. Checking a saved one does not need this. Both read the whole log up to that row.
+Taking a checkpoint needs a moment with no open write to the audit log and no vacuum of it. It tries for 5 seconds and then gives up. Other writes do not queue behind it while it tries, only for the moment in which it reads the last row number. An agent that holds a transaction open can make it give up. Checking a saved one does not need this. Both read the whole log up to that row.
 
 [What it cannot show](#what-it-does-not-protect-against) is listed below.
 
@@ -122,7 +122,7 @@ Taking a checkpoint needs a moment with no open write to the audit log. It tries
 - The intake, agent and approver logins can use the **pooled** host (`-pooler`). Each call is one statement and keeps no session state. The tests use direct connections, so this is by design rather than tested.
 - Create the logins with SQL, as `create_login` does. Neon adds roles made in its console or API to `neon_superuser`, which would defeat the separation.
 
-[`neon.yml`](../.github/workflows/neon.yml) runs the ledger tests on a fresh Neon branch and deletes it afterwards. It is skipped until the repository has a `NEON_PROJECT_ID` variable and a `NEON_API_KEY` secret. The main CI job runs the same tests on a Postgres container on every push.
+[`neon.yml`](../.github/workflows/neon.yml) runs some of the ledger tests on a fresh Neon branch and deletes it afterwards. It is skipped until the repository has a `NEON_PROJECT_ID` variable and a `NEON_API_KEY` secret. The main CI job runs all of them on a Postgres container on every push.
 
 ## Run the tests locally
 
@@ -131,4 +131,4 @@ docker run --rm -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:54
 LEDGER_TEST_DATABASE_URL=postgresql://postgres:local-only@localhost/postgres uv run pytest
 ```
 
-Use a throwaway database: the tests create a `reviewer` schema and a few login roles.
+Use a throwaway database: the tests create a `reviewer` schema, a few login roles and some short-lived databases.

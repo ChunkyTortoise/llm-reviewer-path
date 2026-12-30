@@ -99,6 +99,12 @@ def test_a_rewritten_log_no_longer_matches(
     assert run(saved) == (1, "CHANGED: the rows up to 3 are not the ones this checkpoint covers")
 
 
+def test_a_mistyped_row_number_does_not_match(log: psycopg.Connection, run: Run) -> None:
+    """There are only three rows, so a check up to row 8 reads the same ones."""
+    saved = run()[1]
+    assert run(saved.replace("v1:3:", "v1:8:"))[0] == 1
+
+
 def test_the_session_time_zone_and_date_style_do_not_matter(
     log: psycopg.Connection, run: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:

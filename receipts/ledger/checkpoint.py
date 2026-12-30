@@ -27,7 +27,7 @@ class CannotCheck(Exception):
 
 def compute(owner: OwnerLedger, last: int) -> str:
     """Hash each row together with the hash before it, so that order and gaps count too."""
-    digest = "0" * 64
+    digest = f"v1:{last}"  # so that a wrong row number does not match either
     for row in owner.audit_rows(last):
         digest = hashlib.sha256((digest + json.dumps(row)).encode()).hexdigest()
     return f"v1:{last}:{digest}"

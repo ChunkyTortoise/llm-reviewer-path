@@ -1,4 +1,4 @@
-"""The suite must still load where only pytest is installed; see conftest.py."""
+"""The suite must still load where psycopg is not installed; see conftest.py."""
 
 import subprocess
 import sys

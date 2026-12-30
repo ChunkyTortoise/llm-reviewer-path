@@ -1,7 +1,7 @@
 """Review waiting proposals in a terminal: python -m receipts.ledger review [proposal-id].
 
 `python -m receipts.ledger demo` shows Postgres refusing an unapproved write; see demo.py.
-`python -m receipts.ledger checkpoint` shows whether the audit log was rewritten; see checkpoint.py.
+`python -m receipts.ledger checkpoint` helps notice a rewritten audit log; see checkpoint.py.
 
 `review` connects with REVIEWER_APPROVER_URL. Requests, contacts, patches and login names are
 untrusted text, so they are printed quoted and escaped, in marked rows. Any answer that is not a

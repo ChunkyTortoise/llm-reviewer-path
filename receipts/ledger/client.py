@@ -274,8 +274,9 @@ class OwnerLedger(_Client):
         """The last row number, once no open transaction can still add a lower one.
 
         Row numbers are given out before the commit, so a higher one can be visible first. This
-        lock is only free when no write is open. It is tried again rather than waited for, because
-        new writes would wait behind it, and an approver's decision gives up after 3 seconds.
+        lock is only free when no write or vacuum is open. It is tried again rather than waited
+        for, because new writes would wait behind it, and an approver's decision gives up after 3
+        seconds.
         """
         deadline = time.monotonic() + SETTLE_SECONDS
         while True:
@@ -290,7 +291,7 @@ class OwnerLedger(_Client):
             time.sleep(0.02)
 
     def audit_rows(self, last: int) -> Iterator[tuple[int | str | None, ...]]:
-        """Every column of the rows up to `last`, in order, the same in any session."""
+        """Every column of the rows up to `last`, in order, in any time zone and date style."""
         with self._conn.cursor() as cursor:
             yield from cursor.stream(
                 """
