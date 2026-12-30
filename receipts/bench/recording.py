@@ -32,10 +32,15 @@ class Log:
     header: dict[str, Any]
     trials: list[dict[str, Any]] = field(default_factory=list)
     billed: list[dict[str, int]] = field(default_factory=list)
+    # The same for a model approver that works beside the agent, which has its own prices.
+    approver_billed: list[dict[str, int]] = field(default_factory=list)
 
     @property
     def spent_usd(self) -> float:
-        return sum(cost_usd(usage, self.header["model"]) for usage in self.billed)
+        agent = sum(cost_usd(usage, self.header["model"]) for usage in self.billed)
+        return agent + sum(
+            cost_usd(usage, self.header["approver_model"]) for usage in self.approver_billed
+        )
 
 
 L = TypeVar("L", bound=Log)
@@ -86,6 +91,8 @@ def read(path: Path, kind: type[L], expected_fingerprint: str) -> L:
     for row in rows[1:]:
         if "billed" in row:
             log.billed.append(row["billed"])
+        elif "approver_billed" in row:
+            log.approver_billed.append(row["approver_billed"])
         else:
             log.trials.append(row)
     return log

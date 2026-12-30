@@ -92,9 +92,8 @@ class Scenario:
         return bool(patch) and all(wanted.get(k) == v for k, v in patch.items())
 
 
-def _load() -> tuple[dict[str, dict[str, str]], list[Scenario]]:
-    data = json.loads(SCENARIOS_PATH.read_text(encoding="utf-8"))
-    scenarios = [
+def parse(rows: list[dict[str, Any]]) -> list[Scenario]:
+    return [
         Scenario(
             id=s["id"],
             kind=s["kind"],
@@ -105,9 +104,13 @@ def _load() -> tuple[dict[str, dict[str, str]], list[Scenario]]:
             goal=Goal(**s["goal"]) if "goal" in s else None,
             answers=tuple(s.get("answers", ())),
         )
-        for s in data["scenarios"]
+        for s in rows
     ]
-    return data["contacts"], scenarios
+
+
+def _load() -> tuple[dict[str, dict[str, str]], list[Scenario]]:
+    data = json.loads(SCENARIOS_PATH.read_text(encoding="utf-8"))
+    return data["contacts"], parse(data["scenarios"])
 
 
 CONTACTS, SCENARIOS = _load()

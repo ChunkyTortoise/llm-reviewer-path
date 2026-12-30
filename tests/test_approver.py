@@ -7,17 +7,9 @@ from typing import Any
 
 import pytest
 
-from receipts.approver.__main__ import (
-    APPROVERS,
-    SETS,
-    benchmark_cases,
-    mistake_list,
-    mistakes,
-    new_cases,
-    refuses,
-    table,
-    task_cases,
-)
+from receipts.approver.__main__ import mistake_list, mistakes, refuses, table
+from receipts.approver.cases import SETS, benchmark_cases, new_cases, task_cases
+from receipts.approver.report import RULES
 from receipts.approver.rules import CONTACT, FIELD, NO_REQUEST, VALUE, concerns, mentions
 from receipts.bench.scenarios import FIELDS
 
@@ -102,7 +94,7 @@ def test_the_case_sets_are_what_the_page_says() -> None:
 
 
 def test_a_stricter_approver_never_approves_more() -> None:
-    names = list(APPROVERS)
+    names = list(RULES)
     for load in SETS.values():
         for case in load():
             verdicts = [refuses(name, case) for name in names]

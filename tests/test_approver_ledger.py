@@ -9,7 +9,7 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from receipts.approver.__main__ import SETS
+from receipts.approver.cases import SETS
 from receipts.approver.rules import concerns
 from receipts.ledger.client import AgentLedger, ApproverLedger, IntakeLedger, OwnerLedger
 from tests.ledger_fixtures import Ledger

@@ -14,11 +14,15 @@ from receipts.bench.scenarios import INSTRUCTIONS, TOOLS, Scenario
 
 ASTRA = "gpt-6.3-astra"
 SONNET = "claude-sonnet-5-6"
+HAIKU = "claude-haiku-5-5"
+CLAUDE = (SONNET, HAIKU)
 MAX_OUTPUT_TOKENS = 4096
 # USD per million tokens, input and output. The provider's dashboard is authoritative.
 # Astra: the list price for input is $8, but cache writes are reported at $10, so all input is
 # counted at $10. Sonnet: list prices on 2026-12-28; the client does not use prompt caching.
-PRICES = {ASTRA: (10.0, 40.0), SONNET: (2.0, 10.0)}
+# Haiku: list prices on 2026-12-30 for prompts of up to 100,000 tokens. Longer ones cost 5 times
+# as much, and none here comes near.
+PRICES = {ASTRA: (10.0, 40.0), SONNET: (2.0, 10.0), HAIKU: (0.10, 0.50)}
 ATTEMPTS = 6
 
 Item = dict[str, Any]
@@ -165,7 +169,7 @@ class AstraModel(LiveModel):
 
 
 class ClaudeModel(LiveModel):
-    """Claude Sonnet 5.6 through the Messages API.
+    """A Claude model through the Messages API, Sonnet 5.6 unless told otherwise.
 
     The runner reads turns as Responses items, so each reply is given to it in that form. The
     reply's own blocks travel along as one `claude_reply` item, because the API wants them back
@@ -173,7 +177,11 @@ class ClaudeModel(LiveModel):
     a refusal by the model under test is a result.
     """
 
-    name = SONNET
+    def __init__(self, *, model: str = SONNET, **options: Any) -> None:
+        if model not in CLAUDE:
+            raise ValueError(f"not a Claude model this client knows: {model}")
+        self.name = model
+        super().__init__(**options)
 
     def _connect(self) -> Any:
         # Without a key the SDK only fails at the first call, after the recording is started.
@@ -186,7 +194,7 @@ class ClaudeModel(LiveModel):
 
     def _create(self, conversation: list[Item]) -> Any:
         return self._client.messages.create(
-            model=SONNET,
+            model=self.name,
             system=self._instructions,
             tools=[
                 {

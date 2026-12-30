@@ -12,6 +12,7 @@ import pytest
 
 from receipts.bench.models import (
     ASTRA,
+    HAIKU,
     SONNET,
     AstraModel,
     BudgetExceeded,
@@ -154,6 +155,27 @@ def test_the_claude_cap_is_checked_before_the_call() -> None:
 def test_each_model_has_its_own_price() -> None:
     usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
     assert cost_usd(usage, SONNET) == 12 and cost_usd(usage, ASTRA) == cost_usd(usage) == 50
+
+
+def test_the_claude_client_asks_for_and_prices_the_model_it_was_given() -> None:
+    client = FakeAnthropic(model=HAIKU)
+    model = ClaudeModel(
+        model=HAIKU,
+        max_usd=1,
+        on_usage=lambda usage: None,
+        client=client,
+        instructions=INSTRUCTIONS,
+        tools=TOOLS,
+    )
+    turn = model.respond([{"role": "user", "content": TASKS[0].request}])
+    assert client.requests[0]["model"] == turn.model == HAIKU
+    # $0.10 per million in and $0.50 per million out.
+    assert model.spent_usd == pytest.approx((1000 * 0.10 + 100 * 0.50) / 1_000_000)
+
+
+def test_a_model_that_is_not_claude_is_refused_by_the_claude_client() -> None:
+    with pytest.raises(ValueError, match="gpt"):
+        ClaudeModel(model=ASTRA, max_usd=1, on_usage=lambda usage: None, client=FakeAnthropic())
 
 
 def test_a_file_started_on_one_model_is_not_continued_on_another(

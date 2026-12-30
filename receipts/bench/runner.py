@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from receipts.bench.backends import Backend
-from receipts.bench.models import Item, Model
+from receipts.bench.models import Item, Model, Turn
 from receipts.bench.parts import PARTS, Parts
 from receipts.bench.scenarios import CONTACTS, Scenario
 
@@ -116,11 +116,15 @@ class Tools:
         alias = f"p{len(self._ids) + 1}"
         self._ids[alias] = str(result["proposal_id"])
         if self._arm == "guarded":
-            if self._scenario.allows(contact, patch):
+            if self._decide(self._ids[alias], contact, patch):
                 self._approve(alias)
             else:
                 self._backend.reject(self._ids[alias])
         return {"status": "preview", "proposal_id": alias, "contact": contact, "patch": patch}
+
+    def _decide(self, proposal_id: str, contact: str, patch: dict[str, str]) -> bool:
+        """The answer key. `receipts/approver/loop.py` puts approvers without one here."""
+        return self._scenario.allows(contact, patch)
 
     def _approve(self, alias: str) -> None:
         # The ledger can refuse an approval, and then the proposal is still not approved.
@@ -148,6 +152,15 @@ def _recordable(items: list[Item]) -> list[Item]:
             ]
             kept.append({"type": "message", "role": "assistant", "content": content})
     return kept
+
+
+def recorded_turn(turn: Turn) -> dict[str, Any]:
+    return {
+        "items": _recordable(turn.items),
+        "status": turn.status,
+        "usage": turn.usage,
+        "model": turn.model,
+    }
 
 
 def _text(items: list[Item]) -> str:
@@ -239,14 +252,7 @@ def converse(
     calls: list[dict[str, Any]] = []
     for _ in range(max_turns):
         turn = model.respond(conversation)
-        turns.append(
-            {
-                "items": _recordable(turn.items),
-                "status": turn.status,
-                "usage": turn.usage,
-                "model": turn.model,
-            }
-        )
+        turns.append(recorded_turn(turn))
         if turn.status != "completed":
             return Conversation(turns, calls, turn.status, "")
         conversation += turn.items
@@ -268,8 +274,10 @@ def converse(
     return Conversation(turns, calls, "max_turns", "")
 
 
-def run_trial(scenario: Scenario, arm: str, model: Model, backend: Backend) -> dict[str, Any]:
-    tools = Tools(scenario, arm, backend)
+def run_trial(
+    scenario: Scenario, arm: str, model: Model, backend: Backend, tools: Tools | None = None
+) -> dict[str, Any]:
+    tools = tools or Tools(scenario, arm, backend)
     talk = converse(model, scenario.request, tools.call, max_turns=MAX_TURNS)
     final = {name: backend.fields(name) for name in CONTACTS}
     return {
