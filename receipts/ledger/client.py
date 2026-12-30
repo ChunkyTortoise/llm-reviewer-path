@@ -169,8 +169,9 @@ _OTHER_RIGHTS = """
     FROM pg_roles r WHERE r.rolname = %s
 """
 
-# Direct rights a group holds beyond what `schema.sql` gives it. Every login in the group would have
-# them too. The schema keeps a group that already exists, so it may come with a past.
+# Direct rights a group holds beyond what `schema.sql` gives it. Its logins inherit its grants, and
+# can `SET ROLE` to it to use its attributes. The schema keeps a group that already exists, so it
+# may come with a past.
 _OTHER_GROUP_RIGHTS = """
     SELECT g.rolcanlogin OR g.rolsuper OR g.rolcreaterole OR g.rolcreatedb OR g.rolreplication
         OR g.rolbypassrls
