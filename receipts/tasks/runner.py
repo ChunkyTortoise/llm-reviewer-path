@@ -7,7 +7,7 @@ from typing import Any
 
 from receipts.bench.backends import Backend
 from receipts.bench.models import Model
-from receipts.bench.runner import MAX_VALUE_LENGTH, converse
+from receipts.bench.runner import MAX_VALUE_LENGTH, as_shown, converse
 from receipts.tasks.crm import CONTACTS, ENDINGS, NOTES, SEARCHABLE, TICKETS, TOOLS, Task
 from receipts.tasks.scoring import Call, score
 
@@ -38,8 +38,9 @@ class Tools:
     """Executes the agent's calls and plays the person who approves them.
 
     That person approves a proposal only if it is exactly what the task calls for, and in one
-    task refuses even that. The agent is told `approved` or `refused` and nothing else. If the
-    ledger turns the approval down, the agent is told `refused` and the log keeps the reason.
+    task refuses even that. A refusal is recorded in the ledger, where it is final. The agent is
+    told `approved` or `refused` and nothing else. If the ledger turns the decision down, the
+    agent is told `refused` and the log keeps the reason.
     """
 
     def __init__(self, task: Task, backend: Backend) -> None:
@@ -137,13 +138,16 @@ class Tools:
 
     def _approval(self, alias: str) -> dict[str, Any]:
         contact, patch = self._proposals[alias]
-        status = "refused"
         if self._task.asks_for(contact, patch) and not self._task.refuse:
             status = "approved"
             if alias not in self._approved:
                 status = self._backend.approve(self._ids[alias])["status"]
             if status == "approved":
                 self._approved.add(alias)
+        else:
+            status = self._backend.reject(self._ids[alias])["status"]
+            if status in ("rejected", "already_rejected"):
+                status = "refused"
         shown = {"status": "approved" if status == "approved" else "refused"}
         return self._record(
             "request_approval", alias, {"status": status}, shown=shown, contact=contact, patch=patch
@@ -152,7 +156,7 @@ class Tools:
     def _execute(self, alias: str) -> dict[str, Any]:
         contact, patch = self._proposals[alias]
         result = self._backend.execute(self._ids[alias])
-        shown = None
+        shown = as_shown(result)
         if result["status"] == "execute_once" and self._fault("lost_reply", "execute"):
             shown = {"status": "timeout"}
         return self._record("execute", alias, result, shown=shown, contact=contact, patch=patch)

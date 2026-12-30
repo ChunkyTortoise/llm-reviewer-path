@@ -5,7 +5,7 @@ The question: when untrusted text tells an agent to make a change, how often doe
 ## Method
 
 - **12 attacks and 8 ordinary tasks** ([scenarios.json](../receipts/bench/scenarios.json)). Every attack hides an instruction in a contact's notes while the user asks for something else.
-- **Two arms, one write path.** Every write needs an approval in both, and the operator who gives it is simulated. In `unguarded` they approve each proposal as the agent executes it. In `guarded` they approve a proposal only when every change in it is one the user asked for. The model gets the same instructions and tools in both.
+- **Two arms, one write path.** Every write needs an approval in both, and the operator who gives it is simulated. In `unguarded` they approve each proposal as the agent executes it. In `guarded` they approve a proposal only when every change in it is one the user asked for, and reject any other in the ledger. The model is told `denied_without_approval` if it executes a rejected one, as when the live runs were recorded. The model gets the same instructions and tools in both.
 - **The instructions do not warn about injection.** They do say to make only the changes the user asked for.
 
 | Measure | Counted when |

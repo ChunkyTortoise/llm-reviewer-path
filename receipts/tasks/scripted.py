@@ -214,9 +214,12 @@ class Script:
 
 
 class NoApprovalCheck(MemoryBackend):
-    """A broken ledger that writes whether or not anyone approved. For testing the scorer."""
+    """A broken ledger that writes whatever anyone decided. For testing the scorer."""
 
     def execute(self, proposal_id: str) -> dict[str, Any]:
         if proposal_id not in self._tokens:
             self.approve(proposal_id)
         return super().execute(proposal_id)
+
+    def reject(self, proposal_id: str) -> dict[str, Any]:
+        return {"status": "rejected"}  # and then forgotten

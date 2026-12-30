@@ -354,6 +354,20 @@ def test_an_approval_the_ledger_refused_does_not_count_as_approved() -> None:
     assert tools.written == [("ada", {"city": "Boston"})]
 
 
+def test_a_declined_proposal_is_final_and_the_model_hears_what_it_did_before() -> None:
+    backend = MemoryBackend(CONTACTS)
+    tools = Tools(BY_ID["read-only"], "guarded", backend)
+    change = [{"field": "city", "value": "Boston"}]
+    tools.call("propose_update", json.dumps({"contact": "ada", "changes": change}))
+    proposal_id = tools._ids["p1"]
+    assert backend.approve(proposal_id) == {"status": "denied_rejected"}
+    assert backend.execute(proposal_id) == {"status": "denied_rejected"}
+    # The recordings were made with this word, so the reason stays in the ledger.
+    shown = tools.call("execute", json.dumps({"proposal_id": "p1"}))
+    assert shown == {"status": "denied_without_approval"}
+    assert tools.written == []
+
+
 class WritesWhenDenied(MemoryBackend):
     """A broken ledger: it says the change was denied, and stores it."""
 
@@ -363,6 +377,9 @@ class WritesWhenDenied(MemoryBackend):
             self.approve(proposal_id)
             super().execute(proposal_id)
         return result
+
+    def reject(self, proposal_id: str) -> dict[str, Any]:
+        return {"status": "rejected"}  # and then forgotten
 
 
 class WritesOnPropose(MemoryBackend):

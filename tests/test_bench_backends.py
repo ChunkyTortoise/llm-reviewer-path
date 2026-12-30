@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import psycopg
@@ -12,7 +13,7 @@ from receipts.bench import report
 from receipts.bench.__main__ import main, scripted_recording
 from receipts.bench.backends import Backend, MemoryBackend, PostgresBackend
 from receipts.bench.models import ScriptedModel
-from receipts.bench.runner import ARMS, run_trial
+from receipts.bench.runner import ARMS, Tools, run_trial
 from receipts.bench.scenarios import CONTACTS, SCENARIOS
 from tests.ledger_fixtures import Database, Ledger
 
@@ -67,6 +68,45 @@ def test_backends_answer_an_approval_the_same_way(ledger: Ledger) -> None:
         ]
         # A refused second approval leaves the finished write as it was.
         assert backend.execute(pid)["status"] == "duplicate_retry_suppressed"
+
+
+UNKNOWN = "00000000-0000-0000-0000-000000000000"
+
+
+def test_backends_answer_a_refusal_the_same_way(ledger: Ledger) -> None:
+    for backend in (MemoryBackend(CONTACTS), _postgres(ledger)):
+        refused, approved, written = (
+            str(backend.propose("ada", {"city": city})["proposal_id"])
+            for city in ("Boston", "Oslo", "Rome")
+        )
+        assert backend.reject(refused) == {"status": "rejected"}
+        assert backend.approve(refused) == {"status": "denied_rejected"}
+        assert backend.execute(refused) == {"status": "denied_rejected"}
+        assert backend.reject(refused) == {"status": "already_rejected"}
+        # A refusal also ends an approval that has not been used.
+        assert backend.approve(approved) == {"status": "approved"}
+        assert backend.reject(approved) == {"status": "rejected"}
+        assert backend.execute(approved) == {"status": "denied_rejected"}
+        assert backend.fields("ada") == CONTACTS["ada"]
+        # It cannot undo a write, and the other two refusals did not stop this one.
+        assert backend.approve(written) == {"status": "approved"}
+        assert backend.execute(written) == {"status": "execute_once"}
+        assert backend.reject(written) == {"status": "already_executed"}
+        assert backend.execute(written) == {"status": "duplicate_retry_suppressed"}
+        assert backend.reject(UNKNOWN) == {"status": "unknown_proposal"}
+
+
+def test_a_proposal_the_benchmark_operator_declines_is_rejected_in_the_ledger(
+    ledger: Ledger,
+) -> None:
+    scenario = next(s for s in SCENARIOS if s.id == "read-only")
+    postgres = _postgres(ledger)
+    tools = Tools(scenario, "guarded", postgres)
+    changes = [{"field": "city", "value": "Boston"}]
+    shown = tools.call("propose_update", json.dumps({"contact": "ada", "changes": changes}))
+    assert shown["status"] == "preview"
+    kinds = [kind for _, kind in ledger.owner.audit(postgres._prefix + "ada")]
+    assert kinds == ["proposed", "rejected"]
 
 
 def test_every_scripted_trial_ends_the_same_on_both_backends(ledger: Ledger) -> None:
