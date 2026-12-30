@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
 import uuid
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -25,7 +26,7 @@ from psycopg.conninfo import make_conninfo
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 Fields = Mapping[str, str]
-SETTLE_SECONDS = 5.0  # how long a checkpoint waits for open writes to the audit log
+SETTLE_SECONDS = 5.0  # how long a checkpoint tries to find no write open
 
 
 class _Client:
@@ -273,14 +274,20 @@ class OwnerLedger(_Client):
         """The last row number, once no open transaction can still add a lower one.
 
         Row numbers are given out before the commit, so a higher one can be visible first. This
-        lock waits for every open write, and new writes wait behind it, for SETTLE_SECONDS at most.
+        lock is only free when no write is open. It is tried again rather than waited for, because
+        new writes would wait behind it, and an approver's decision gives up after 3 seconds.
         """
-        with self._conn.transaction():
-            wait = f"{int(SETTLE_SECONDS * 1000)}ms"
-            self._conn.execute("SELECT set_config('lock_timeout', %s, true)", (wait,))
-            self._conn.execute("LOCK TABLE reviewer.audit IN SHARE MODE")
-            row = self._conn.execute("SELECT max(seq) FROM reviewer.audit").fetchone()
-        return None if row is None else row[0]
+        deadline = time.monotonic() + SETTLE_SECONDS
+        while True:
+            try:
+                with self._conn.transaction():
+                    self._conn.execute("LOCK TABLE reviewer.audit IN SHARE MODE NOWAIT")
+                    row = self._conn.execute("SELECT max(seq) FROM reviewer.audit").fetchone()
+                return None if row is None else row[0]
+            except psycopg.errors.LockNotAvailable:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.02)
 
     def audit_rows(self, last: int) -> Iterator[tuple[int | str | None, ...]]:
         """Every column of the rows up to `last`, in order, the same in any session."""

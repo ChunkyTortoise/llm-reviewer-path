@@ -65,7 +65,7 @@ This does not list what is past the first 200, and an approver login has no othe
 
 ## Notice a rewritten audit log
 
-The schema owner can turn off the append-only triggers and edit the audit log. A checkpoint does not stop that, but it shows it later:
+The schema owner can turn off the append-only triggers and edit the audit log. A checkpoint does not stop that, but it can show it later:
 
 ```bash
 REVIEWER_OWNER_URL=... uv run python -m receipts.ledger checkpoint           # prints v1:<row>:<hash>
@@ -77,12 +77,14 @@ The first command hashes every audit row so far. Save its output where the schem
 | Exit code | Meaning |
 |---|---|
 | 0 | The rows up to that one are unchanged. Later rows are not looked at |
-| 1 | A row up to that one was edited, added or deleted |
+| 1 | It prints `CHANGED`. A row up to that one was edited, added or deleted, or the checkpoint is from another database or was copied wrong |
 | 2 | It could not check, for example because the database is down or the saved text is not a checkpoint |
+
+In a script, look for `CHANGED` as well as the code: Python also exits with 1 when it cannot start the command, for example because a package is missing.
 
 To move on to a newer checkpoint, take the new one first and then check the old one. In the other order, an edit between the two commands would end up inside the new checkpoint.
 
-A checkpoint waits up to 5 seconds for open writes to the audit log, and new writes wait behind it. If a write stays open longer, it ends with exit code 2. A check does not make writes wait. Both read the whole log up to that row.
+Taking a checkpoint needs a moment with no open write to the audit log. It tries for 5 seconds, without making other writes queue, and then gives up. An agent that holds a transaction open can cause that. Checking a saved one does not need this. Both read the whole log up to that row.
 
 [What it cannot show](#what-it-does-not-protect-against) is listed below.
 
@@ -105,7 +107,7 @@ A checkpoint waits up to 5 seconds for open writes to the audit log, and new wri
 - A careless approver, or an approver login used by the agent's own service.
 - **An agent that cites the wrong request.** It can cite any request whose id it has been given, more than once, or cite none. It cannot list requests, ids are random, and the approver sees the text, who recorded it and when. Nothing checks that the change matches the text: that is the approver's job.
 - A request that already holds hostile text, for example because the user pasted it, or an intake login used by the agent's own service.
-- **The schema owner or a superuser.** They can write to a contact directly, or turn off a trigger and rewrite history. [A saved checkpoint](#notice-a-rewritten-audit-log) shows an edit to the audit rows it covers. It does not show an edit made before it was taken, to later rows, to any other table, or one that was undone before the check. It cannot say which row changed, and it is worth nothing if the owner can replace the saved copy.
+- **The schema owner or a superuser.** They can write to a contact directly, or turn off a trigger and rewrite history. [A saved checkpoint](#notice-a-rewritten-audit-log) shows an edit to the audit rows it covers, as far as the database answers honestly: an owner who keeps the old rows can show those to the check and other rows to everyone else. It does not show an edit made before it was taken, to later rows, to any other table, or one that was undone before the check. It cannot say which row changed, and it is worth nothing if the owner can replace the saved copy.
 - Values that are valid text but wrong. The patch check covers shape and field names, not meaning.
 - **Audit rows for reads and refusals can be rolled back.** The agent client commits each call, but an agent running its own SQL can wrap calls in a transaction and roll it back, which hides the probing. It cannot hide a write this way, because the write is undone too.
 - **Expiry is checked inside `execute`, not at commit.** It is checked again once `execute` holds the contact's lock, so waiting does not extend an approval. But an agent holding a transaction open can commit an approved change after it expires, and can block work on that contact meanwhile, including a withdrawal. Only content the approver really approved can land.

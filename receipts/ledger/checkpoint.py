@@ -4,7 +4,8 @@ The database owner can switch off the append-only triggers and rewrite history. 
 hash over every audit row so far. Keep it where the owner cannot change it, and a later check
 shows whether those rows are still the same. It connects with REVIEWER_OWNER_URL.
 
-Exit codes: 0 done or unchanged, 1 changed, 2 could not check.
+Exit codes: 0 done or unchanged, 1 changed, 2 could not check. Python also exits with 1 when it
+cannot start this, for example without psycopg, so a change prints a line that starts with CHANGED.
 """
 
 from __future__ import annotations
@@ -14,8 +15,6 @@ import json
 import os
 import re
 import sys
-
-import psycopg
 
 from receipts.ledger.client import OwnerLedger
 
@@ -66,6 +65,6 @@ def _run(args: list[str]) -> int:
 def main(args: list[str]) -> int:
     try:
         return _run(args)
-    except (CannotCheck, psycopg.Error) as error:
+    except Exception as error:  # any other way out would exit with 1, which means changed
         print(f"could not check: {error}", file=sys.stderr)
         return 2

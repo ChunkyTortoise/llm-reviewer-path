@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 
@@ -15,7 +17,7 @@ from psycopg.conninfo import make_conninfo
 from receipts.ledger import __main__ as cli
 from receipts.ledger import client
 from receipts.ledger.client import OwnerLedger
-from tests.ledger_fixtures import Database
+from tests.ledger_fixtures import Database, Ledger
 
 ADD = "INSERT INTO reviewer.audit (actor, kind, target, patch) VALUES ('a', 'k', 't', '{\"x\": 1}')"
 
@@ -120,6 +122,24 @@ def test_a_checkpoint_waits_for_a_write_that_is_still_open(
     assert run(saved)[0] == 0
 
 
+def test_an_approver_can_decide_while_a_checkpoint_waits(ledger: Ledger) -> None:
+    """A decision writes an audit row and gives up on a lock after 3 seconds."""
+    pid = ledger.proposal()
+    found: list[int | None] = []
+    waiting = threading.Thread(target=lambda: found.append(ledger.owner.last_audit_row()))
+    with psycopg.connect(ledger.db.agent_dsn) as agent:
+        agent.execute("SELECT reviewer.read_contact(%s)", (ledger.contact,))  # not committed
+        waiting.start()
+        time.sleep(0.5)
+        assert waiting.is_alive()
+        try:
+            assert ledger.approve(pid) == "approved"
+        finally:
+            agent.commit()
+            waiting.join(timeout=30)
+    assert found and found[0] is not None
+
+
 def test_an_empty_log_gives_no_checkpoint(log: psycopg.Connection, run: Run) -> None:
     _rewrite(log, "TRUNCATE reviewer.audit")
     assert run() == (2, "")
@@ -154,6 +174,14 @@ def test_no_connection_is_neither_a_pass_nor_a_change(
     assert run(GOOD) == (2, "")
     monkeypatch.delenv("REVIEWER_OWNER_URL")
     assert run(GOOD) == (2, "")
+
+
+def test_an_unexpected_error_is_not_reported_as_a_change(
+    log: psycopg.Connection, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = run()[1]
+    monkeypatch.setenv("PGCLIENTENCODING", "SQL_ASCII")  # psycopg then returns text as bytes
+    assert run(saved) == (2, "")
 
 
 def test_the_command_exits_with_its_result(log: psycopg.Connection, run: Run) -> None:
