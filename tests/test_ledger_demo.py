@@ -15,18 +15,22 @@ import pytest
 from receipts.ledger import __main__ as cli
 from receipts.ledger import demo
 from receipts.ledger.client import OwnerLedger
+from tests.ledger_fixtures import Database
 
 README = Path(__file__).resolve().parents[1] / "README.md"
 
 
 @pytest.fixture
-def server() -> None:
-    """These start their own Postgres, because the demo refuses to use one that is running."""
-    if demo._docker_runs() or (shutil.which("initdb") and shutil.which("pg_ctl")):
-        return
-    if os.environ.get("LEDGER_TESTS_REQUIRED"):
-        pytest.fail("LEDGER_TESTS_REQUIRED is set but there is no Docker and no initdb")
-    pytest.skip("needs Docker, or initdb and pg_ctl on PATH")
+def server(database: Database) -> None:
+    """These start their own Postgres, because the demo refuses to use one that is running.
+
+    They ask for `database` only to skip with the other Postgres tests: a plain test run must not
+    start a server or download an image.
+    """
+    if not (demo._docker_runs() or (shutil.which("initdb") and shutil.which("pg_ctl"))):
+        if os.environ.get("LEDGER_TESTS_REQUIRED"):
+            pytest.fail("LEDGER_TESTS_REQUIRED is set but there is no Docker and no initdb")
+        pytest.skip("needs Docker, or initdb and pg_ctl on PATH")
 
 
 def _keep_dsn(monkeypatch: pytest.MonkeyPatch) -> list[str]:
