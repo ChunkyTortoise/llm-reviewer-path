@@ -20,6 +20,7 @@ Each row in the first table names a threat to an approval or to the history, and
 | A value is too long for the approver to see all of it | The terminal does not offer approval | [requests](../tests/test_ledger_requests.py): `test_a_value_too_long_to_show_cannot_be_approved` |
 | The agent holds a lock so that the approver cannot say no | The approver gets `busy` after about 3 seconds, with nothing decided. A repeated lock [still delays the decision](ledger.md#what-it-does-not-protect-against) | [decisions](../tests/test_ledger_decisions.py): `test_an_agent_holding_the_lock_cannot_hang_the_approver` |
 | Someone deletes a row of the history | A trigger refuses, for the owner too | [boundary](../tests/test_ledger_boundary.py): `test_history_tables_refuse_edits_even_from_the_owner`, [requests](../tests/test_ledger_requests.py): `test_requests_refuse_edits_even_from_the_owner`, [decisions](../tests/test_ledger_decisions.py): `test_new_history_refuses_edits_even_from_the_owner` |
+| An owner turns a trigger off and rewrites audit rows that [a saved checkpoint](ledger.md#notice-a-rewritten-audit-log) covers | Not stopped, but checking that checkpoint reports the change | [checkpoint](../tests/test_ledger_checkpoint.py): `test_a_rewritten_log_no_longer_matches` |
 
 ## Not stopped, or not tested
 
@@ -30,7 +31,7 @@ Each row in the first table names a threat to an approval or to the history, and
 | The user's request already holds hostile text | Not stopped. It is shown safely, but the approver has to judge it |
 | The agent floods the queue | Not stopped. The list ends at 200 and there is no rate limit |
 | The agent hides its reads and refused calls by rolling them back | Not stopped, and no test covers it. A write cannot be hidden this way |
-| An owner or superuser writes to a contact directly, or turns a trigger off and rewrites the history | Not stopped. The log is append-only, not tamper-evident |
+| An owner or superuser writes to a contact directly, or rewrites history that no saved checkpoint covers | Not stopped, and nothing shows it. A checkpoint covers the audit log only, not the other tables |
 | The approver's login is stolen, or used by the agent's own service | Not stopped. The ledger cannot tell who is typing |
 | The intake login is stolen, or used by the agent's own service | Not stopped. Whoever holds it can record a request that no user made |
 | The agent calls `execute` in time, then holds the transaction open and commits after the approval expired | Not stopped, and no test covers it. Only the approved content can land, but a withdrawal is blocked meanwhile |

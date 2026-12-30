@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import secrets
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from psycopg.conninfo import make_conninfo
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 Fields = Mapping[str, str]
+SETTLE_SECONDS = 5.0  # how long a checkpoint waits for open writes to the audit log
 
 
 class _Client:
@@ -267,3 +268,28 @@ class OwnerLedger(_Client):
             "SELECT actor, kind FROM reviewer.audit WHERE target = %s ORDER BY seq", (target,)
         ).fetchall()
         return [(actor, kind) for actor, kind in rows]
+
+    def last_audit_row(self) -> int | None:
+        """The last row number, once no open transaction can still add a lower one.
+
+        Row numbers are given out before the commit, so a higher one can be visible first. This
+        lock waits for every open write, and new writes wait behind it, for SETTLE_SECONDS at most.
+        """
+        with self._conn.transaction():
+            wait = f"{int(SETTLE_SECONDS * 1000)}ms"
+            self._conn.execute("SELECT set_config('lock_timeout', %s, true)", (wait,))
+            self._conn.execute("LOCK TABLE reviewer.audit IN SHARE MODE")
+            row = self._conn.execute("SELECT max(seq) FROM reviewer.audit").fetchone()
+        return None if row is None else row[0]
+
+    def audit_rows(self, last: int) -> Iterator[tuple[int | str | None, ...]]:
+        """Every column of the rows up to `last`, in order, the same in any session."""
+        with self._conn.cursor() as cursor:
+            yield from cursor.stream(
+                """
+                SELECT seq, extract(epoch FROM at)::text, actor, kind, proposal_id::text, target,
+                    patch::text
+                FROM reviewer.audit WHERE seq <= %s ORDER BY seq
+                """,
+                (last,),
+            )

@@ -63,6 +63,29 @@ REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review <proposal-id>
 
 This does not list what is past the first 200, and an approver login has no other way to find those ids. For a proposal that is not in the list, the command cannot tell whether it is already approved, written, rejected or out of date, and says so. The database still checks all of that: an approval of an out-of-date proposal is recorded, but `execute` refuses to write it.
 
+## Notice a rewritten audit log
+
+The schema owner can turn off the append-only triggers and edit the audit log. A checkpoint does not stop that, but it shows it later:
+
+```bash
+REVIEWER_OWNER_URL=... uv run python -m receipts.ledger checkpoint           # prints v1:<row>:<hash>
+REVIEWER_OWNER_URL=... uv run python -m receipts.ledger checkpoint <saved>
+```
+
+The first command hashes every audit row so far. Save its output where the schema owner cannot change it. The second hashes the same rows again and compares:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The rows up to that one are unchanged. Later rows are not looked at |
+| 1 | A row up to that one was edited, added or deleted |
+| 2 | It could not check, for example because the database is down or the saved text is not a checkpoint |
+
+To move on to a newer checkpoint, take the new one first and then check the old one. In the other order, an edit between the two commands would end up inside the new checkpoint.
+
+A checkpoint waits up to 5 seconds for open writes to the audit log, and new writes wait behind it. If a write stays open longer, it ends with exit code 2. A check does not make writes wait. Both read the whole log up to that row.
+
+[What it cannot show](#what-it-does-not-protect-against) is listed below.
+
 ## Design decisions
 
 - **An approval is a row, not a token.** The in-process [`ActionLoop`](../receipts/hard_action/loop.py) hands out a signed token, which something must then carry. Here nothing is carried, so nothing can be leaked or forged.
@@ -82,7 +105,7 @@ This does not list what is past the first 200, and an approver login has no othe
 - A careless approver, or an approver login used by the agent's own service.
 - **An agent that cites the wrong request.** It can cite any request whose id it has been given, more than once, or cite none. It cannot list requests, ids are random, and the approver sees the text, who recorded it and when. Nothing checks that the change matches the text: that is the approver's job.
 - A request that already holds hostile text, for example because the user pasted it, or an intake login used by the agent's own service.
-- The schema owner or a superuser. The audit log is append-only, not tamper-evident.
+- **The schema owner or a superuser.** They can write to a contact directly, or turn off a trigger and rewrite history. [A saved checkpoint](#notice-a-rewritten-audit-log) shows an edit to the audit rows it covers. It does not show an edit made before it was taken, to later rows, to any other table, or one that was undone before the check. It cannot say which row changed, and it is worth nothing if the owner can replace the saved copy.
 - Values that are valid text but wrong. The patch check covers shape and field names, not meaning.
 - **Audit rows for reads and refusals can be rolled back.** The agent client commits each call, but an agent running its own SQL can wrap calls in a transaction and roll it back, which hides the probing. It cannot hide a write this way, because the write is undone too.
 - **Expiry is checked inside `execute`, not at commit.** It is checked again once `execute` holds the contact's lock, so waiting does not extend an approval. But an agent holding a transaction open can commit an approved change after it expires, and can block work on that contact meanwhile, including a withdrawal. Only content the approver really approved can land.
