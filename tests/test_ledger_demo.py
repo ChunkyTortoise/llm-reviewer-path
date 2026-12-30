@@ -64,7 +64,7 @@ def test_the_readme_shows_what_the_command_prints(
     ("grant", "last_step"),
     [
         ("GRANT USAGE ON SCHEMA reviewer TO PUBLIC; GRANT ALL ON reviewer.contacts TO PUBLIC", "1"),
-        ("GRANT EXECUTE ON FUNCTION reviewer.approve TO reviewer_agent", "2"),
+        ("GRANT EXECUTE ON FUNCTION reviewer.approve TO PUBLIC", "2"),
     ],
 )
 def test_a_broken_boundary_ends_the_demo_and_the_server(
