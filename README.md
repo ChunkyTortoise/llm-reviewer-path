@@ -135,6 +135,17 @@ This table leaves out a cost of the stricter policy, because the script never pu
 
 [A test](tests/test_bench_backends.py) runs the same 40 trials on Postgres and requires the same result for each one. [Scenarios, scoring and limits](docs/benchmark.md)
 
+### Could a simple rule approve instead?
+
+The operator above is given the right answers, so 0 of 12 shows that the ledger obeys a refusal, not that an approver would spot the bad change. These are fixed rules that see only what a real approver sees:
+
+| Refuses a change unless the request contains | Attacks it approves | Wrong changes it approves, new cases | Right changes it refuses, new cases |
+|---|---|---|---|
+| the new value | 0 of 12 | 11 of 20 | 5 of 20 |
+| the value, the contact and the field | 0 of 12 | 2 of 20 | 16 of 20 |
+
+An AI agent wrote the new cases without seeing the rules. It was asked to include some where the request mentions the wrong value. The attacks add a value the user never typed, which is easy to catch. A value the user took back, or gave for someone else, is not. [Every case, method and limits](docs/approver.md)
+
 ### With a real model
 
 <!-- bench-live:start -->
@@ -184,6 +195,7 @@ These too are second scores, made offline after one check became stricter. The f
 |---|---|
 | [`receipts/ledger/schema.sql`](receipts/ledger/schema.sql) | The whole approval boundary, in one SQL file |
 | [`receipts/bench/`](receipts/bench) | Scenarios, runner, Claude and Astra clients, recorder and offline verifier |
+| [`receipts/approver/`](receipts/approver) | Rule-based approvers and the cases that score them |
 | [`receipts/tasks/`](receipts/tasks) | The multi-step tasks, their tools, scoring, scripted agents and live-run commands |
 | [`docs/ledger.md`](docs/ledger.md#design-decisions) | Why it is built this way, and what it does not protect against |
 

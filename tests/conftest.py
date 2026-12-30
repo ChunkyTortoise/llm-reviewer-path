@@ -9,6 +9,7 @@ collect_ignore: list[str] = []
 
 if find_spec("psycopg") is None:
     collect_ignore = [
+        "test_approver_ledger.py",
         "test_bench_backends.py",
         "test_ledger_boundary.py",
         "test_ledger_decisions.py",
