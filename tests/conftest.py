@@ -12,6 +12,7 @@ if find_spec("psycopg") is None:
         "test_approver_ledger.py",
         "test_bench_backends.py",
         "test_ledger_boundary.py",
+        "test_ledger_checkpoint.py",
         "test_ledger_decisions.py",
         "test_ledger_demo.py",
         "test_ledger_failures.py",
