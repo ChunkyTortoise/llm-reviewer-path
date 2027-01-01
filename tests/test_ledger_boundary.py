@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import psycopg
 import pytest
 
@@ -167,6 +169,36 @@ def test_history_tables_refuse_edits_even_from_the_owner(ledger: Ledger, table: 
             conn.execute(f"DELETE FROM reviewer.{table}".encode())
 
 
+def test_a_rollback_hides_reads_and_refusals_but_not_a_write(ledger: Ledger) -> None:
+    """A known limit: audit rows belong to the caller's transaction, so a rollback removes them."""
+
+    def status(conn: psycopg.Connection, call: str, arg: str) -> str:
+        row = conn.execute(f"SELECT reviewer.{call}(%s)".encode(), (arg,)).fetchone()
+        assert row is not None
+        return str(row[0]["status"])
+
+    pid = ledger.proposal()
+    with psycopg.connect(ledger.db.agent_dsn) as conn:
+        assert status(conn, "read_contact", ledger.contact) == "ok"
+        assert status(conn, "execute", pid) == "denied_without_approval"
+        conn.rollback()
+    assert ledger.kinds() == ["proposed"]  # no trace of the read or the refusal
+
+    ledger.approve(pid)
+    with psycopg.connect(ledger.db.agent_dsn) as conn:
+        assert status(conn, "execute", pid) == "execute_once"
+        conn.rollback()
+    # The audit row is gone again, but so is the write it recorded.
+    assert ledger.kinds() == ["proposed", "approved"]
+    assert ledger.owner.fields(ledger.contact)["city"] == "NY"
+    # A write that stays keeps its row.
+    with psycopg.connect(ledger.db.agent_dsn) as conn:
+        assert status(conn, "execute", pid) == "execute_once"
+        conn.commit()
+    assert ledger.kinds() == ["proposed", "approved", "execute_once"]
+    assert ledger.owner.fields(ledger.contact)["city"] == "LA"
+
+
 @pytest.mark.parametrize(
     "patch",
     [
@@ -196,6 +228,17 @@ def test_malformed_patches_are_refused_before_a_proposal_exists(
 @pytest.mark.parametrize("bad_id", ["", "p1", "tok_123", None, "0" * 32])
 def test_unknown_proposal_ids_do_not_raise(ledger: Ledger, bad_id: object) -> None:
     assert ledger.agent.execute(bad_id)["status"] == "unknown_proposal"
+
+
+def test_executing_an_id_that_was_never_proposed_is_refused_and_recorded(ledger: Ledger) -> None:
+    unknown = uuid.uuid4()
+    assert ledger.agent.execute(unknown) == {"status": "unknown_proposal"}
+    with psycopg.connect(ledger.db.owner_dsn) as conn:
+        rows = conn.execute(
+            "SELECT actor, kind, target, patch FROM reviewer.audit WHERE proposal_id = %s",
+            (unknown,),
+        ).fetchall()
+    assert rows == [("ledger_test_agent", "denied_unknown_proposal", None, None)]
 
 
 def test_unknown_contact_is_refused(ledger: Ledger) -> None:
