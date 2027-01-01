@@ -1,6 +1,6 @@
 # Threats and the tests for them
 
-Each row in the first table names a threat to an approval or to the history, and a test that tries it. The database tests run on real Postgres; `test_a_change_cannot_draw_a_row_that_looks_like_our_own` checks the terminal alone. The second table lists what is not stopped or has no test. [How the ledger works](ledger.md) explains the design.
+Each row in the first table names a threat to an approval or to the history, and a test that tries it. The database tests run on real Postgres; `test_a_change_cannot_draw_a_row_that_looks_like_our_own` checks the terminal alone. The second table lists what is not stopped or has no test. Where a row there names a test, that test shows the limit, not a fix for it. [How the ledger works](ledger.md) explains the design.
 
 ## Tested
 
@@ -30,11 +30,11 @@ Each row in the first table names a threat to an approval or to the history, and
 | The agent cites a real request that does not match the change, or cites none | Not stopped. The approver sees the request, or `!! no request cited`, and nothing compares it with the change |
 | The user's request already holds hostile text | Not stopped. It is shown safely, but the approver has to judge it |
 | The agent floods the queue | Not stopped. The list ends at 200 and there is no rate limit |
-| The agent hides its reads and refused calls by rolling them back | Not stopped, and no test covers it. A write cannot be hidden this way |
+| The agent hides its reads and refused calls by rolling them back | Not stopped: neither leaves an audit row. A write cannot be hidden this way, because the rollback undoes it too. A test covers both, [boundary](../tests/test_ledger_boundary.py): `test_a_rollback_hides_reads_and_refusals_but_not_a_write` |
 | An owner or superuser writes to a contact directly, or rewrites history that no saved checkpoint covers | Not stopped. A checkpoint covers the audit log only, not the other tables. An edit to a contact, proposal or request can still make an approval of it invalid, as in the table above |
 | The approver's login is stolen, or used by the agent's own service | Not stopped. The ledger cannot tell who is typing |
 | The intake login is stolen, or used by the agent's own service | Not stopped. Whoever holds it can record a request that no user made |
-| The agent calls `execute` in time, then holds the transaction open and commits after the approval expired | Not stopped, and no test covers it. Only the approved content can land, but a withdrawal is blocked meanwhile |
+| The agent calls `execute` in time, then holds the transaction open and commits after the approval expired | Not stopped. Only the approved content can land, but a withdrawal is blocked meanwhile. A test covers this, [decisions](../tests/test_ledger_decisions.py): `test_a_write_held_open_past_its_expiry_still_lands` |
 | A login gets other rights later, or where `create_login` does not look | Not stopped. The check runs once, [has blind spots](ledger.md#what-it-does-not-protect-against), and never sees a login made with plain SQL |
 | The agent reads contacts it does not need | Not stopped. `read_contact` returns any contact by name |
 | Any of this on hosted Neon | [Not tested yet](ledger.md#using-neon) |

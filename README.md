@@ -77,6 +77,7 @@ The tests need uv too. `uv run pytest` skips the Postgres ones unless you give i
 
 ```bash
 docker run --rm -d --name ledger -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
+docker exec ledger sh -c 'until pg_isready -h localhost; do sleep 1; done'   # wait until it is up
 export PGPASSWORD=local-only LEDGER_TEST_DATABASE_URL=postgresql://postgres@localhost/postgres
 uv run pytest
 ```

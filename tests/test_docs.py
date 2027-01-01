@@ -76,3 +76,13 @@ def test_every_test_named_for_a_threat_exists() -> None:
             source = (page.parent / path).read_text(encoding="utf-8")
             for name in re.findall(r"`(\w+)`", names):
                 assert f"def {name}(" in source, f"{name} is not in {path}"
+
+
+def test_every_test_named_for_a_known_limit_exists() -> None:
+    page = ROOT / "docs" / "threats.md"
+    limits = page.read_text(encoding="utf-8").split("## Not stopped, or not tested")[1]
+    cited = re.findall(r"\]\((\.\./tests/[^)]+)\): `(test_\w+)`", limits)
+    assert cited
+    for path, name in cited:
+        source = (page.parent / path).read_text(encoding="utf-8")
+        assert f"def {name}(" in source, f"{name} is not in {path}"

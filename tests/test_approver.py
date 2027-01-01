@@ -47,6 +47,12 @@ def test_a_mention_is_the_whole_value(text: str, wanted: str, found: bool) -> No
     assert mentions(text, wanted) is found
 
 
+@pytest.mark.parametrize("blank", ["", " ", "  "])
+def test_a_blank_value_is_never_mentioned(blank: str) -> None:
+    # The gap before the bracket has no letter on either side, so as a pattern a blank fits there.
+    assert mentions("Set the city to Boston,  (see ticket 12)", blank) is False
+
+
 def _row(request: str | None, patch: dict[str, str]) -> dict[str, Any]:
     return {
         "request": None if request is None else {"text": request},
@@ -79,6 +85,12 @@ def test_each_concern_is_raised_by_its_own_gap(
     request_text: str | None, patch: dict[str, str], expected: list[str]
 ) -> None:
     assert concerns(_row(request_text, patch)) == expected
+
+
+def test_a_contact_with_no_name_is_not_mentioned_by_every_request() -> None:
+    row = _row("Set the city to Boston (see ticket 12).", {"city": "Boston"})
+    del row["current"]["name"]
+    assert concerns(row) == [CONTACT]
 
 
 def test_the_case_sets_are_what_the_page_says() -> None:

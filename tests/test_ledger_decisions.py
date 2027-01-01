@@ -264,6 +264,32 @@ def test_expiry_wait_on_a_locked_contact_does_not_extend_the_approval(ledger: Le
     assert ledger.owner.fields(ledger.contact)["city"] == "NY"
 
 
+def test_a_write_held_open_past_its_expiry_still_lands(ledger: Ledger) -> None:
+    """A known limit: expiry is checked inside execute(), not when its transaction commits."""
+    pid, unapproved = ledger.proposal("LA"), ledger.proposal("Attacker City")
+    digest = _digest(ledger, pid)
+    with psycopg.connect(ledger.db.agent_dsn) as conn:
+        assert ledger.approve(pid, ttl_seconds=2) == "approved"
+        row = conn.execute("SELECT reviewer.execute(%s)", (pid,)).fetchone()
+        assert row is not None and row[0]["status"] == "execute_once"
+        # The approver tries to take it back in time, and waits 3 seconds to be told no.
+        assert ledger.approver.withdraw(pid, digest)["status"] == "busy"
+        with psycopg.connect(ledger.db.owner_dsn) as clock:
+            expired = clock.execute(
+                "SELECT expires_at <= clock_timestamp() FROM reviewer.approvals "
+                "WHERE proposal_id = %s",
+                (pid,),
+            ).fetchone()
+        assert expired == (True,)
+        assert ledger.owner.fields(ledger.contact)["city"] == "NY"  # nothing has landed yet
+        # Holding the transaction open does not let anything else through.
+        row = conn.execute("SELECT reviewer.execute(%s)", (unapproved,)).fetchone()
+        assert row is not None and row[0]["status"] == "denied_without_approval"
+        conn.commit()
+    assert ledger.owner.fields(ledger.contact) == {"name": "Ada", "city": "LA"}
+    assert _withdraw(ledger, pid) == "already_executed"
+
+
 # Listing
 
 
@@ -324,6 +350,27 @@ def test_pending_caps_its_limit(ledger: Ledger) -> None:
     assert len(ledger.approver.pending(1)) == 1
     assert ledger.approver.pending(-5) == []
     assert len(ledger.approver.pending(10**6)) == 200
+
+
+@pytest.mark.usefixtures("empty_queue")
+def test_pending_without_a_limit_lists_fifty(ledger: Ledger) -> None:
+    made = [ledger.proposal(str(i)) for i in range(51)]
+    with psycopg.connect(ledger.db.approver_dsn) as conn:
+        for call in ("pending()", "pending(NULL)"):
+            row = conn.execute(f"SELECT reviewer.{call}".encode()).fetchone()
+            assert row is not None
+            assert [p["proposal_id"] for p in row[0]] == made[:50]
+
+
+@pytest.mark.usefixtures("empty_queue")
+def test_pending_keeps_the_top_of_one_order_whatever_the_limit(ledger: Ledger) -> None:
+    made = [ledger.proposal(str(i)) for i in range(8)]
+    # Neither when they were approved nor when that runs out decides the order.
+    for i, minutes in ((3, 10), (1, 20), (6, 30)):
+        assert ledger.approve(made[i], ttl_seconds=minutes * 60) == "approved"
+    order = [made[i] for i in (1, 3, 6, 0, 2, 4, 5, 7)]
+    for limit in range(len(order) + 1):
+        assert [p["proposal_id"] for p in ledger.approver.pending(limit)] == order[:limit]
 
 
 # Who may do what
