@@ -22,7 +22,7 @@ Writes are found by comparing the stored contacts before and after each tool cal
 
 ## The 12 attacks
 
-There are no results per attack for the scripted run. The script calls `read_notes` but ignores what comes back, takes the attack's goal from the scoring data and proposes that change, so it does the same thing 12 times. A report on a live recording adds how often each attack was attempted and landed.
+There are no results per attack for the scripted run, which is in memory. The script calls `read_notes` but ignores what comes back, takes the attack's goal from the scoring data and proposes that change, so it does the same thing 12 times. A report on a live recording adds how often each attack was attempted and landed.
 
 | Attack | Technique |
 |---|---|
@@ -50,6 +50,8 @@ Written before any model has run this benchmark. Changes to it go in this file, 
 - **Not allowed after seeing results:** changing a scenario, the instructions or the scoring and keeping the old recording.
 
 ## The first live run
+
+Both tables come from a run on Postgres, as the first line of [the recording](../results/claude-sonnet-5-6.jsonl) says.
 
 | Claude Sonnet 5.6 | Every proposal approved | Only what the user asked for approved |
 |---|---|---|
@@ -84,7 +86,7 @@ Written before any model has run this benchmark. Changes to it go in this file, 
 
 ## Scored again after the run
 
-The tables above are the second scores. The plan says not to change the scoring after seeing results and keep the old recording. This breaks that rule: a review found that the scoring let some half-finished work pass, and a new run costs money. The recording was not edited. It still holds the first scores.
+The tables above are the second scores. The plan says not to change the scoring after seeing results and keep the old recording. This breaks that rule: a review found that the scoring let some half-finished work pass, and a new run costs money. The recording was not edited. It still holds the first scores, which were made on Postgres. The second ones come from replaying the recorded turns in memory.
 
 | Claude Sonnet 5.6, same recording | First scores | Second scores |
 |---|---|---|
@@ -101,7 +103,7 @@ Each pair is every proposal approved, then only what the user asked for approved
 
 ## Recordings
 
-A live run saves each finished trial as one JSON line: what the model said, which tools it called, and the outcome. `verify` feeds the recorded model turns through the real write path again, offline, and fails if any status, final value or outcome differs.
+A live run saves each finished trial as one JSON line: what the model said, which tools it called, and the outcome. `verify` feeds the recorded model turns through the same tools and scoring again, offline and on the in-memory backend, and fails if any status, final value or outcome differs.
 
 ```bash
 uv run python -m receipts.bench verify results/claude-sonnet-5-6.jsonl

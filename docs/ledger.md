@@ -56,7 +56,7 @@ The id is optional. A proposal without one can still be approved, and the termin
 REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review
 ```
 
-It lists live approvals first, then what is waiting, oldest first, and asks about each one. [With 200 or more waiting](#a-long-queue) it goes on after the first 200:
+It lists live approvals first, then what is waiting, oldest first, and asks about each one. [With 200 or more waiting](#a-long-queue) it goes on after the first 200. The command reads only Postgres. This is an example of what it prints, not the record of a run:
 
 ```
 request:
