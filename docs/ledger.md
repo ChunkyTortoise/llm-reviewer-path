@@ -33,6 +33,7 @@ What it does not show:
 - **One machine and one operating system user.** These processes can still read one another's memory and files. They could read Postgres's data folder, or ask Docker for the owner's password. Run real services as separate users or on separate machines.
 - **The owner knows every login**, because it makes them. Outside a demo, give each service its own from a secret store.
 - **The agent is a script, not a model.** It makes the same calls every time.
+- **Services that stay up.** Each of these processes lives for one call, and no two roles run at once. Only the owner runs throughout. A real service keeps its login for as long as it runs.
 
 ## Record what the user asked for
 

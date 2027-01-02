@@ -135,10 +135,11 @@ def served_by(model: str, turn: dict[str, Any]) -> bool:
 
 
 def verify(recording: Recording) -> list[str]:
-    """Problems found by driving the real write path again with the recorded model turns.
+    """Problems found by feeding the recorded model turns through the same tools and scoring again.
 
-    Every tool status, final contact and outcome is recomputed; nothing recorded is
-    trusted except what the model said. It cannot show that the model really said it.
+    This runs in memory, whatever backend the recording names. Every tool status, final contact
+    and outcome is recomputed; nothing recorded is trusted except what the model said. It cannot
+    show that the model really said it.
     """
     problems = [f"missing trial {key}" for key in recording.missing()]
     model = recording.header["model"]

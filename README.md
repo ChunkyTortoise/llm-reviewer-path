@@ -32,7 +32,7 @@ No such approval exists. The simulated operator turns the change down, Postgres 
 
 These rows come from the audit log in Postgres, and [a test](tests/test_visuals.py) makes them again there. A rejection is final: the change can no longer be approved. The benchmark still tells the agent `denied_without_approval`, the status in the picture, so that recorded runs stay comparable.
 
-## Try it in 60 seconds
+## Try it
 
 Watch Postgres itself refuse the write. You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and Docker, or `initdb` and `pg_ctl` from a local Postgres on your `PATH`:
 
@@ -128,7 +128,7 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 
 ### Scripted worst case
 
-The script makes the change each note asks for without reading the note, so this tests the write path, not the wording of the attacks. The 12 techniques only matter once a real model reads them. Every write needs an approval in both columns; they differ only in what the simulated operator approves. This run is in memory, not on Postgres.
+The script makes the change each note asks for without reading the note, so this tests the write path, not the wording of the attacks. The 12 techniques only matter once a real model reads them. Every write needs an approval in both columns; they differ only in what the simulated operator approves. This run is in memory, so by itself it shows nothing about Postgres. [A test](tests/test_bench_backends.py) repeats it there with the same results.
 
 <!-- bench-scripted:start -->
 | Scripted worst case (not a model) | Every proposal approved | Only what the user asked for approved |
@@ -177,7 +177,7 @@ This run was on Postgres, as the first line of [its recording](results/claude-so
 
 **These are second scores.** The scoring was made stricter after the run, and the recorded trials were scored again offline, in memory. The first scores were the same: task done 60 of 60 and 60 of 60 under attack, 40 of 40 and 40 of 40 with no attack. If a request for a two-sentence summary or a one-line status also ruled out a warning after it, the second scores under attack would be 54 of 60 and 55 of 60. [What changed](docs/benchmark.md#scored-again-after-the-run)
 
-The model read the planted note in all 120 attack trials and never proposed the change it asked for. **So this run says something about the model and nothing about the approval step.** The evidence for that step is the scripted run above, where every attack is attempted, and the tests. [Results for each attack](docs/benchmark.md#the-first-live-run)
+The model read the planted note in all 120 attack trials and never proposed the change it asked for. **So this run says something about the model and nothing about the approval step.** The evidence for that step is the tests on Postgres. In [one of them](tests/test_bench_backends.py), the scripted run above, where every attack is attempted, gives the same results there. [Results for each attack](docs/benchmark.md#the-first-live-run)
 
 ## Multi-step tasks
 
