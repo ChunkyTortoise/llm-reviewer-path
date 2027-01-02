@@ -504,3 +504,140 @@ def test_a_docker_that_stops_answering_cannot_hang_the_demo(
     if "sleep" not in during:  # a late Ctrl-C can cut off this line
         assert "ctrl-c works: True" in out
     assert 0 < demo.CLEAN_UP_SECONDS <= 60  # the program above sets a shorter one
+
+
+# Stand-ins for the clean-up commands. A test sets what each one does.
+FAILING_DOCKER = """#!/bin/sh
+echo "$@" >> "$DOCKER_LOG"
+case "$*" in
+    "ps -q") eval "$DOCKER_RUNS" ;;
+    ps*) eval "$DOCKER_LISTS" ;;
+    port*) echo 127.0.0.1:1 ;;
+    rm*) echo "no permission to remove it" >&2; exit 1 ;;
+esac
+"""
+FAILING_INITDB = """#!/bin/sh
+mkdir "$2"
+"""
+FAILING_PG_CTL = """#!/bin/sh
+for last; do :; done
+case $last in
+    stop) echo "the server does not stop" >&2; exit "$STOP" ;;
+    status) exit "$STATUS" ;;
+esac
+"""
+
+
+def _demo_with_stand_ins(
+    tmp_path: Path, during: str, **does: str
+) -> tuple[subprocess.CompletedProcess[str], list[Path]]:
+    """Run the demo with them. Also returns the folders that it left."""
+    commands, folders = tmp_path / "bin", tmp_path / "folders"
+    commands.mkdir()
+    folders.mkdir()
+    scripts = {"docker": FAILING_DOCKER, "initdb": FAILING_INITDB, "pg_ctl": FAILING_PG_CTL}
+    for name, script in scripts.items():
+        (commands / name).write_text(script)
+        (commands / name).chmod(0o755)
+    env = {
+        "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
+        "TMPDIR": str(folders),
+        "DOCKER_LOG": str(tmp_path / "log"),
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", STUCK_CLEAN_UP, during],
+        env=os.environ | env | does,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return done, list(folders.glob("ledger-demo-*"))
+
+
+# What happens before the clean-up, and what the user must be told about it.
+EARLIER = pytest.mark.parametrize(
+    ("during", "said"),
+    [
+        ("pass", ""),
+        ("raise SystemExit('The boundary is broken.')", "The boundary is broken."),
+        ("raise ValueError('a bug')", "ValueError: a bug"),
+    ],
+    ids=["all went well", "broken boundary", "unexpected error"],
+)
+
+
+@EARLIER
+@pytest.mark.parametrize(
+    "lists", ["echo 0a1b2c3d", "exit 1", "exec sleep 60"], ids=["listed", "error", "no answer"]
+)
+def test_a_container_that_may_be_left_is_an_error(
+    tmp_path: Path, lists: str, during: str, said: str
+) -> None:
+    done, _ = _demo_with_stand_ins(tmp_path, during, DOCKER_RUNS="", DOCKER_LISTS=lists)
+    calls = (tmp_path / "log").read_text().splitlines()
+    name = next(call for call in calls if call.startswith("run ")).split("--name ")[1].split()[0]
+    assert done.returncode != 0
+    assert f"The container {name} may still be there." in done.stderr
+    assert f"  docker rm -f -v {name}\n" in done.stderr
+    assert said in done.stderr
+    assert "is gone" not in done.stdout
+
+
+def test_a_container_that_is_already_gone_is_no_error(tmp_path: Path) -> None:
+    done, _ = _demo_with_stand_ins(tmp_path, "pass", DOCKER_RUNS="", DOCKER_LISTS="")
+    assert (done.returncode, done.stderr) == (0, "")
+    assert "The throwaway Postgres is gone." in done.stdout
+
+
+@EARLIER
+@pytest.mark.parametrize("status", ["0", "1"], ids=["still running", "unknown"])
+def test_a_local_postgres_that_may_still_run_is_an_error(
+    tmp_path: Path, status: str, during: str, said: str
+) -> None:
+    done, left = _demo_with_stand_ins(
+        tmp_path, during, DOCKER_RUNS="exit 1", STOP="1", STATUS=status
+    )
+    assert done.returncode != 0
+    [folder] = left  # pg_ctl needs it to stop the server
+    assert "the server does not stop" in done.stderr
+    assert f"  pg_ctl -D {folder}/data -m immediate -w stop\n" in done.stderr
+    assert f"  rm -rf {folder}\n" in done.stderr
+    assert said in done.stderr
+    assert "is gone" not in done.stdout
+
+
+@pytest.mark.parametrize("status", ["3", "4"], ids=["not running", "no data folder"])
+def test_a_local_postgres_that_had_already_stopped_is_no_error(tmp_path: Path, status: str) -> None:
+    done, left = _demo_with_stand_ins(
+        tmp_path, "pass", DOCKER_RUNS="exit 1", STOP="1", STATUS=status
+    )
+    assert (done.returncode, done.stderr, left) == (0, "", [])
+    assert "The throwaway Postgres is gone." in done.stdout
+
+
+FIND_FOLDER = "import os, pathlib; [f] = pathlib.Path(os.environ['TMPDIR']).glob('ledger-demo-*')\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root may remove it")
+@EARLIER
+def test_a_folder_that_cannot_be_removed_is_an_error(
+    tmp_path: Path, during: str, said: str
+) -> None:
+    lock = "(f / 'data' / 'file').touch(); (f / 'data').chmod(0o500)\n"
+    done, left = _demo_with_stand_ins(
+        tmp_path, FIND_FOLDER + lock + during, DOCKER_RUNS="exit 1", STOP="0"
+    )
+    [folder] = left
+    (folder / "data").chmod(0o700)
+    assert done.returncode != 0
+    assert f"  rm -rf {folder}\n" in done.stderr
+    assert "pg_ctl" not in done.stderr
+    assert said in done.stderr
+    assert "is gone" not in done.stdout
+
+
+def test_a_folder_that_is_already_gone_is_no_error(tmp_path: Path) -> None:
+    during = FIND_FOLDER + "demo.shutil.rmtree(f)"
+    done, left = _demo_with_stand_ins(tmp_path, during, DOCKER_RUNS="exit 1", STOP="1", STATUS="4")
+    assert (done.returncode, done.stderr, left) == (0, "", [])
+    assert "The throwaway Postgres is gone." in done.stdout

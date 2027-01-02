@@ -1,9 +1,10 @@
 """Watch Postgres refuse an unapproved write: python -m receipts.ledger demo.
 
 Starts a throwaway Postgres, in Docker or from a local install, and removes it at the end. It
-never connects to a database that was already running. Pressing Ctrl-C again while a local install
-is still creating the database can leave its folder behind, and on macOS a small piece of shared
-memory. A Mac has room for 32 of those by default, and once they are used up no Postgres can start.
+never connects to a database that was already running. While a local install is still creating the
+database, a second Ctrl-C can leave its folder behind, and on macOS even one Ctrl-C can leave a
+small piece of shared memory. A Mac has room for 32 of those by default, and once they are used up
+no Postgres can start.
 
 Every call by the intake service, the agent or the approver runs in a new process, `demo_role.py`,
 which is given that one login. This process is the owner. It makes the logins, so it knows them all.
@@ -18,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -99,31 +101,72 @@ def _uninterrupted() -> Iterator[None]:
         signal.signal(signal.SIGINT, before)
 
 
+def _clean_up(command: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    """Run it in a session of its own, where it does not get the terminal's Ctrl-C."""
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        start_new_session=True,
+        timeout=timeout,
+    )
+
+
+def _may_be_left(why: str, what: str, *commands: list[str]) -> None:
+    remove = "".join(f"\n  {shlex.join(command)}" for command in commands)
+    print(f"{why}\n{what} may still be there. To remove it:{remove}", file=sys.stderr)
+
+
+def _remove_container(name: str) -> bool:
+    """Whether the container is gone. If that is not certain, say how to remove it."""
+    remove = ["docker", "rm", "-f", "-v", name]
+    find = ["docker", "ps", "-a", "-q", "--filter", f"name={name}"]
+    try:
+        removed = _clean_up(remove, CLEAN_UP_SECONDS)
+        if removed.returncode == 0:
+            return True
+        found = _clean_up(find, CLEAN_UP_SECONDS)
+        if found.returncode == 0 and not found.stdout.strip():
+            return True  # something else had already removed it
+        why = f"docker rm failed:\n{removed.stderr.strip()}"
+    except subprocess.TimeoutExpired:
+        why = f"Docker gave no answer in {CLEAN_UP_SECONDS:g} seconds."
+    _may_be_left(why, f"The container {name}", remove)
+    return False
+
+
+def _remove_local(folder: Path, data: Path) -> bool:
+    """Whether the server and its folder are gone. If that is not certain, say what to do."""
+    stop = ["pg_ctl", "-D", str(data), "-m", "immediate", "-w", "stop"]
+    remove = ["rm", "-rf", str(folder)]
+    stopped = _clean_up(stop)  # pg_ctl gives up by itself after about a minute
+    # If there was nothing to stop, `status` ends with 3 (not running) or 4 (no database there).
+    if stopped.returncode != 0 and _clean_up([*stop[:3], "status"]).returncode not in (3, 4):
+        why = f"pg_ctl stop failed:\n{stopped.stderr.strip()}"
+        _may_be_left(why, f"The Postgres in {folder}", stop, remove)
+        return False
+    try:
+        shutil.rmtree(folder)
+    except OSError as error:
+        if folder.exists():
+            _may_be_left(f"Removing a folder failed: {error}", f"The folder {folder}", remove)
+            return False
+    return True
+
+
 @contextmanager
 def _docker(password: str) -> Iterator[str]:
     name = f"ledger-demo-{secrets.token_hex(4)}"
-    remove = ["docker", "rm", "-f", "-v", name]
-    answered = True
     try:
-        # The password goes through the environment, so it does not show in the process list.
+        # The password goes through the environment, so it is not in the command's arguments.
         run = ["docker", "run", "--rm", "-d", "--name", name, "-e", "POSTGRES_PASSWORD"]
         _run([*run, "-p", "127.0.0.1::5432", IMAGE], {"POSTGRES_PASSWORD": password})
         yield _run(["docker", "port", name, "5432/tcp"], {}).split()[0].rpartition(":")[2]
     finally:
         with _uninterrupted():
-            try:
-                # In a session of its own, a command does not get the terminal's Ctrl-C.
-                subprocess.run(
-                    remove, capture_output=True, start_new_session=True, timeout=CLEAN_UP_SECONDS
-                )
-            except subprocess.TimeoutExpired:
-                answered = False
-                print(
-                    f"Docker gave no answer in {CLEAN_UP_SECONDS:g} seconds, so the container "
-                    f"{name} may still be there. To remove it:\n  {' '.join(remove)}",
-                    file=sys.stderr,
-                )
-    if not answered:  # an earlier error does not get here: it ends the demo itself
+            gone = _remove_container(name)
+    if not gone:  # an earlier error does not get here: it ends the demo itself
         raise SystemExit(1)
 
 
@@ -147,10 +190,9 @@ def _local(password: str) -> Iterator[str]:
         yield port
     finally:
         with _uninterrupted():
-            # pg_ctl gives up by itself after about a minute.
-            stop = ["pg_ctl", "-D", str(data), "-m", "immediate", "-w", "stop"]
-            subprocess.run(stop, capture_output=True, start_new_session=True)
-            shutil.rmtree(folder)
+            gone = _remove_local(folder, data)
+    if not gone:  # as above
+        raise SystemExit(1)
 
 
 @contextmanager
