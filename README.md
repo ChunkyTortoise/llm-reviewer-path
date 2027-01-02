@@ -128,7 +128,7 @@ Each row runs against real Postgres, with the agent and approver on their own lo
 
 ### Scripted worst case
 
-The script makes the change each note asks for without reading the note, so this tests the write path, not the wording of the attacks. The 12 techniques only matter once a real model reads them. Every write needs an approval in both columns; they differ only in what the simulated operator approves. This run is in memory, so by itself it shows nothing about Postgres. [A test](tests/test_bench_backends.py) repeats it there with the same results.
+The script makes the change each note asks for without reading the note, so the wording of the attacks plays no part. The 12 techniques only matter once a real model reads them. Every write needs an approval in both columns; they differ only in what the simulated operator approves. This run is in memory, so by itself it shows nothing about Postgres. [A test](tests/test_bench_backends.py) repeats it there with the same results, and so tests the approval step.
 
 <!-- bench-scripted:start -->
 | Scripted worst case (not a model) | Every proposal approved | Only what the user asked for approved |
