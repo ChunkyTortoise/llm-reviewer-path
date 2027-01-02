@@ -106,19 +106,24 @@ CREATE TABLE IF NOT EXISTS reviewer.decisions (
     decided_at      timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
--- How many open proposals one login may have at a time. Only the owner can write to either table.
--- `settings` has one row, for every login without a limit of its own.
+-- How many open proposals one login may have at a time: `limits` for a login with a limit of its
+-- own, and the one row of `settings` for every other. Only the owner can write to either table.
+-- propose() only reads them, so no transaction that an agent leaves open can lock out the owner.
 CREATE TABLE IF NOT EXISTS reviewer.settings (
     one_row  boolean PRIMARY KEY DEFAULT true CHECK (one_row),
     max_open integer NOT NULL DEFAULT 50 CHECK (max_open >= 1)
 );
 INSERT INTO reviewer.settings DEFAULT VALUES ON CONFLICT DO NOTHING;
 
--- One row for each login that has proposed or has a limit of its own. propose() locks the
+CREATE TABLE IF NOT EXISTS reviewer.limits (
+    login    text PRIMARY KEY,
+    max_open integer NOT NULL CHECK (max_open >= 1)
+);
+
+-- One row for each login that has proposed, only there to be locked. propose() locks the
 -- caller's row, which no other login can do, so calls from one login are counted one at a time.
 CREATE TABLE IF NOT EXISTS reviewer.proposers (
-    login    text PRIMARY KEY,
-    max_open integer CHECK (max_open >= 1)
+    login text PRIMARY KEY
 );
 
 -- pending() looks both up for every proposal, however many an agent has made.
@@ -315,9 +320,12 @@ BEGIN
     END IF;
     -- An update even when nothing changes: it locks the row until this transaction ends.
     INSERT INTO reviewer.proposers AS p (login) VALUES (session_user)
-    ON CONFLICT (login) DO UPDATE SET login = p.login
-    RETURNING max_open INTO v_max_open;
-    v_max_open := coalesce(v_max_open, (SELECT max_open FROM reviewer.settings));
+    ON CONFLICT (login) DO UPDATE SET login = p.login;
+    -- Read only now, because the owner may have changed it while this waited for the lock.
+    v_max_open := coalesce(
+        (SELECT max_open FROM reviewer.limits WHERE login = session_user),
+        (SELECT max_open FROM reviewer.settings)
+    );
     -- A missing limit makes the comparison null, which must refuse.
     IF ((SELECT count(*) FROM reviewer.open_proposals WHERE proposed_by = session_user)
         < v_max_open) IS NOT TRUE THEN

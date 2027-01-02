@@ -22,7 +22,7 @@ from psycopg.conninfo import make_conninfo
 
 from receipts.bench.__main__ import _postgres
 from receipts.ledger import __main__ as terminal
-from receipts.ledger.client import AgentLedger, ApproverLedger
+from receipts.ledger.client import AgentLedger, ApproverLedger, OwnerLedger
 from tests.ledger_fixtures import Database, Ledger
 
 WORKERS = 8
@@ -330,8 +330,12 @@ def test_several_logins_together_can_still_fill_the_queue(
         "UPDATE reviewer.settings SET max_open = 1000",
         "DELETE FROM reviewer.settings",
         "SELECT * FROM reviewer.settings",
-        "UPDATE reviewer.proposers SET max_open = 1000",
-        "INSERT INTO reviewer.proposers VALUES ('ledger_test_someone', 1)",
+        "INSERT INTO reviewer.limits VALUES ('ledger_test_someone', 1000)",
+        "UPDATE reviewer.limits SET max_open = 1000",
+        "DELETE FROM reviewer.limits",
+        "SELECT * FROM reviewer.limits",
+        "SELECT * FROM reviewer.limits FOR UPDATE",
+        "INSERT INTO reviewer.proposers VALUES ('ledger_test_someone')",
         "DELETE FROM reviewer.proposers",
         "SELECT * FROM reviewer.proposers FOR UPDATE",
         "SELECT * FROM reviewer.open_proposals",
@@ -373,6 +377,65 @@ def test_the_owner_can_raise_lower_and_remove_the_limit_of_one_login(
     ledger.owner.set_max_open(None, agent.login)
     agent.made()
     assert agent.propose() == "denied_too_many_open"
+
+
+@pytest.fixture
+def owner(ledger: Ledger) -> Iterator[OwnerLedger]:
+    """An owner whose calls end with an error, and not never, if they have to wait."""
+    dsn = make_conninfo(ledger.db.owner_dsn, options="-c statement_timeout=5s")
+    client = OwnerLedger(dsn)
+    yield client
+    client.close()
+
+
+@pytest.mark.parametrize("own", [None, 3])
+def test_a_proposal_held_open_cannot_stop_the_owner_from_lowering_the_limit(
+    ledger: Ledger, owner: OwnerLedger, new_agent: Callable[[int | None], Agent], own: int | None
+) -> None:
+    agent = new_agent(own)
+    with psycopg.connect(agent.dsn) as held:
+        held.execute('SELECT reviewer.propose(%s, \'{"city": "SF"}\')', (ledger.contact,))
+        started = time.monotonic()
+        owner.set_max_open(1, agent.login)
+        assert time.monotonic() - started < 2
+        held.commit()
+    assert agent.propose() == "denied_too_many_open"
+    assert agent.stored() == 1
+
+
+def test_a_proposal_held_open_cannot_stop_the_owner_from_removing_a_limit_or_changing_the_default(
+    ledger: Ledger,
+    owner: OwnerLedger,
+    new_agent: Callable[[int | None], Agent],
+    default_limit: Callable[[int], None],
+) -> None:
+    agent = new_agent(1)
+    with psycopg.connect(agent.dsn) as held:
+        held.execute('SELECT reviewer.propose(%s, \'{"city": "SF"}\')', (ledger.contact,))
+        started = time.monotonic()
+        owner.set_max_open(None, agent.login)
+        owner.set_max_open(None, agent.login)  # nothing left to remove is not an error
+        owner.set_max_open(2)  # `default_limit` puts the old one back
+        assert time.monotonic() - started < 2
+        held.commit()
+    assert [agent.propose(), agent.propose()] == ["preview", "denied_too_many_open"]
+
+
+def test_a_call_already_waiting_its_turn_goes_by_the_new_limit(
+    ledger: Ledger, owner: OwnerLedger, new_agent: Callable[[int | None], Agent]
+) -> None:
+    agent = new_agent(2)
+    heard: list[str] = []
+    with psycopg.connect(agent.dsn) as held:
+        held.execute('SELECT reviewer.propose(%s, \'{"city": "SF"}\')', (ledger.contact,))
+        waiting = threading.Thread(target=lambda: heard.append(agent.propose()))
+        waiting.start()
+        time.sleep(0.5)
+        owner.set_max_open(1, agent.login)
+        assert heard == []  # so it did start before the limit changed
+        held.commit()
+        waiting.join(timeout=10)
+    assert heard == ["denied_too_many_open"]
 
 
 def test_the_default_applies_at_once_to_every_login_without_its_own(
@@ -426,6 +489,16 @@ def test_applying_the_schema_again_keeps_the_limits(
     ledger.owner.migrate()
     assert [plain.propose(), plain.propose()] == ["preview", "denied_too_many_open"]
     assert [own.propose() for _ in range(3)] == ["preview", "preview", "denied_too_many_open"]
+
+
+@pytest.mark.parametrize("limit", [1, None])
+@pytest.mark.parametrize("role", ["reviewer_agent", "reviewer_owner"])
+def test_a_limit_for_a_role_that_cannot_log_in_is_refused(
+    ledger: Ledger, role: str, limit: int | None
+) -> None:
+    """Proposals count against the login, so a limit on its group would limit nobody."""
+    with pytest.raises(ValueError, match=role):
+        ledger.owner.set_max_open(limit, role)
 
 
 # Every open proposal can be found

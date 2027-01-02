@@ -268,6 +268,7 @@ class OwnerLedger(_Client):
         """Limit how many open proposals `login` may have, or every login without its own limit.
 
         None removes the limit of one login, so that the default applies to it again.
+        Raises ValueError for a role that does not exist or cannot log in.
         """
         if login is None:
             self._conn.execute(
@@ -276,14 +277,20 @@ class OwnerLedger(_Client):
                 (limit,),
             )
             return
-        done = self._conn.execute(
-            "INSERT INTO reviewer.proposers (login, max_open) "
-            "SELECT rolname, %s::integer FROM pg_roles WHERE rolname = %s "
-            "ON CONFLICT (login) DO UPDATE SET max_open = excluded.max_open",
-            (limit, login),
-        )
-        if done.rowcount != 1:
+        # Proposals count against the login, so a limit on a group would limit nobody.
+        found = self._conn.execute(
+            "SELECT FROM pg_roles WHERE rolname = %s AND rolcanlogin", (login,)
+        ).fetchone()
+        if found is None:
             raise ValueError(f"no login is called {login!r}")
+        if limit is None:
+            self._conn.execute("DELETE FROM reviewer.limits WHERE login = %s", (login,))
+            return
+        self._conn.execute(
+            "INSERT INTO reviewer.limits (login, max_open) VALUES (%s, %s) "
+            "ON CONFLICT (login) DO UPDATE SET max_open = excluded.max_open",
+            (login, limit),
+        )
 
     def seed(self, contacts: Mapping[str, Fields]) -> None:
         with self._conn.transaction():
