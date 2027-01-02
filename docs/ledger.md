@@ -80,7 +80,7 @@ OwnerLedger(owner_url).set_max_open(100)  # every login without a limit of its o
 OwnerLedger(owner_url).set_max_open(10, "crm_agent")  # this login only
 ```
 
-The lowest limit is 1. Lowering it removes nothing: what is open stays in the queue, and the login cannot propose again until it is below the new limit. Applying `schema.sql` again keeps the limits you set. **If you upgrade with more than 50 open proposals from one login, that login is refused until you decide some of them or raise its limit.**
+The lowest limit is 1. Lowering it removes nothing: what is open stays in the queue, and the login cannot propose again until it is below the new limit. Applying `schema.sql` again keeps the limits you set. **If you upgrade with more than 50 open proposals from one login, that login is refused until enough of them are written, rejected or out of date, or you raise its limit.** Approving one does not make room until it is written.
 
 The in-memory backend of the benchmark has no such limit, and the benchmark lifts it for its own Postgres login, so that a long run is not refused on one and allowed on the other.
 
@@ -133,8 +133,8 @@ Taking a checkpoint needs a moment with no open write to the audit log and no va
 - Values that are valid text but wrong. The patch check covers shape and field names, not meaning.
 - **Audit rows for reads and refusals can be rolled back.** The agent client commits each call, but an agent running its own SQL can wrap calls in a transaction and roll it back, which hides the probing. It cannot hide a write this way, because the write is undone too.
 - **Expiry is checked inside `execute`, not at commit.** It is checked again once `execute` holds the contact's lock, so waiting does not extend an approval. But an agent holding a transaction open can commit an approved change after it expires, and can block work on that contact meanwhile, including a withdrawal. Only content the approver really approved can land.
-- **An agent can delay a decision.** While it holds an `execute` open, `approve`, `reject` and `withdraw` give up after 3 seconds and return `busy`, with nothing decided. New proposals for that contact get `busy` too. If that repeats, end the agent's database session.
-- **Several logins that fill the queue together.** [The limit](#limit-what-one-login-can-leave-waiting) is for each login, and processes that share a login share its limit. It is not a rate limit either: a login can propose again as soon as one is decided, and refused calls still add rows to the audit log. A hijacked agent can also use up the whole limit of its login, which then cannot propose anything useful until an approver clears some.
+- **An agent can delay a decision.** While it holds an `execute` open, `approve`, `reject` and `withdraw` give up after 3 seconds and return `busy`, with nothing decided. New proposals for that contact can get `busy` too. In the same way, a `propose` held open makes an `execute` for that contact wait until it ends. If that repeats, end the agent's database session.
+- **Several logins that fill the queue together.** [The limit](#limit-what-one-login-can-leave-waiting) is for each login, and processes that share a login share its limit. It is not a rate limit either: a login can propose again as soon as one is written, rejected or out of date, and refused calls still add rows to the audit log. A hijacked agent can also use up the whole limit of its login, which then cannot propose anything useful until an approver clears some.
 - Reads: `read_contact` returns any contact by name.
 - **Rights granted later, or out of sight.** `create_login` checks a login and its group once, when it runs. It does not see grants to `PUBLIC`, or a group's rights on functions and schemas in other databases. A login made with plain SQL is not checked at all.
 
