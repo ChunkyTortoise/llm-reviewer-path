@@ -213,6 +213,19 @@ def test_each_process_gets_its_own_login_and_no_other(
     _nothing_is_left(seen[0], roles)
 
 
+def test_a_process_gets_systemroot_and_nothing_else_from_a_windows_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Python on Windows cannot open a socket without it. This runs on any system."""
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("REVIEWER_APPROVER_URL", "left-in-the-shell")
+    look = "import json, os; print(json.dumps({'status': 'ok', 'env': dict(os.environ)}))"
+    monkeypatch.setattr(demo, "ROLE_PROCESS", [sys.executable, "-c", look])
+    env = demo._ask("agent", "dsn", "look")["env"]
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert "REVIEWER_APPROVER_URL" not in env
+
+
 @pytest.mark.parametrize(
     ("call", "step"), [("own_sql", "1"), ("propose", "2"), ("execute", "3"), ("approve", "4")]
 )
@@ -378,6 +391,7 @@ def _members(group: int) -> list[str]:
 
 @pytest.mark.parametrize("press", ["ctrl-c", "ctrl-c again and again", "main process only"])
 def test_an_interrupt_leaves_nothing_running(server: None, tmp_path: Path, press: str) -> None:
+    """This holds once Postgres is up. A second Ctrl-C during `initdb` can leave its folder."""
     main = subprocess.Popen(
         [sys.executable, "-c", NEVER_ANSWERS],
         env=os.environ | {"TMPDIR": str(tmp_path)},
@@ -414,3 +428,79 @@ def test_an_interrupt_leaves_nothing_running(server: None, tmp_path: Path, press
         if main.poll() is None:  # the test failed: let the demo remove its Postgres
             main.send_signal(signal.SIGINT)
             main.communicate(timeout=60)
+
+
+# A stand-in for Docker that stops answering when it is told to remove the container.
+STUCK_DOCKER = """#!/bin/sh
+echo "$@" >> "$DOCKER_LOG"
+case $1 in
+    port) echo 127.0.0.1:1 ;;
+    rm) exec sleep 60 ;;
+esac
+"""
+# The demo itself, without a database to ask.
+STUCK_CLEAN_UP = """
+import signal, sys, time
+from receipts.ledger import demo
+
+def show(dsn):
+    print("ready", flush=True)
+    exec(sys.argv[1])
+
+signal.signal(signal.SIGINT, signal.default_int_handler)  # a background job ignores it
+demo._wait = lambda dsn: None
+demo.show = show
+demo.CLEAN_UP_SECONDS = 1.0
+try:
+    demo.main()
+finally:
+    print("ctrl-c works:", signal.getsignal(signal.SIGINT) is signal.default_int_handler)
+"""
+
+
+@pytest.mark.parametrize(
+    ("during", "said"),
+    [
+        ("pass", ""),
+        ("raise SystemExit('The boundary is broken.')", "The boundary is broken."),
+        ("raise ValueError('a bug')", "ValueError: a bug"),
+        ("time.sleep(600)", ""),
+    ],
+    ids=["all went well", "broken boundary", "unexpected error", "ctrl-c again and again"],
+)
+def test_a_docker_that_stops_answering_cannot_hang_the_demo(
+    tmp_path: Path, during: str, said: str
+) -> None:
+    docker, log = tmp_path / "docker", tmp_path / "log"
+    docker.write_text(STUCK_DOCKER)
+    docker.chmod(0o755)
+    path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+    main = subprocess.Popen(
+        [sys.executable, "-c", STUCK_CLEAN_UP, during],
+        env=os.environ | {"PATH": path, "DOCKER_LOG": str(log)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        assert main.stdout is not None
+        while "ready" not in main.stdout.readline():
+            assert main.poll() is None
+        deadline = time.monotonic() + 15
+        while "sleep" in during and main.poll() is None and time.monotonic() < deadline:
+            with suppress(ProcessLookupError, PermissionError):  # it has just ended
+                os.killpg(main.pid, signal.SIGINT)
+            time.sleep(0.01)
+        out, err = main.communicate(timeout=15)
+    finally:
+        main.kill()
+    calls = log.read_text().splitlines()
+    name = next(call for call in calls if call.startswith("run ")).split("--name ")[1].split()[0]
+    assert main.returncode != 0
+    assert f"docker rm -f -v {name}\n" in err
+    assert said in err
+    assert "is gone" not in out
+    if "sleep" not in during:  # a late Ctrl-C can cut off this line
+        assert "ctrl-c works: True" in out
+    assert 0 < demo.CLEAN_UP_SECONDS <= 60  # the program above sets a shorter one

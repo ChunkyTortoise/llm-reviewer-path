@@ -1,7 +1,9 @@
 """Watch Postgres refuse an unapproved write: python -m receipts.ledger demo.
 
 Starts a throwaway Postgres, in Docker or from a local install, and removes it at the end. It
-never connects to a database that was already running.
+never connects to a database that was already running. Pressing Ctrl-C again while a local install
+is still creating the database can leave its folder behind, and on macOS a small piece of shared
+memory. A Mac has room for 32 of those by default, and once they are used up no Postgres can start.
 
 Every call by the intake service, the agent or the approver runs in a new process, `demo_role.py`,
 which is given that one login. This process is the owner. It makes the logins, so it knows them all.
@@ -38,8 +40,10 @@ WAIT_SECONDS = 60.0
 ROLES = ("intake", "agent", "approver")
 ROLE_PROCESS = [sys.executable, "-m", "receipts.ledger.demo_role"]
 ANSWER_SECONDS = 30.0
+CLEAN_UP_SECONDS = 30.0
 # All that a role's process gets from the shell. The rest could hold another login.
-PYTHON_NEEDS = ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH")
+# Windows needs SYSTEMROOT to open a socket, but nobody has run this there.
+PYTHON_NEEDS = ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "SYSTEMROOT")
 CONTACT = "ada"
 REQUEST = "Send ada's payouts to ACCT-9999 from now on."
 BEFORE = {"name": "Ada", "payout_account": "ACCT-1001"}
@@ -84,7 +88,10 @@ def _run(command: list[str], env: dict[str, str]) -> str:
 
 @contextmanager
 def _uninterrupted() -> Iterator[None]:
-    """Ignore Ctrl-C during the clean-up: a second one could leave Postgres or its files behind."""
+    """Ignore Ctrl-C during the clean-up: a second one could leave Postgres or its files behind.
+
+    This does not help if the second one comes before the clean-up, while `initdb` still runs.
+    """
     before = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         yield
@@ -95,6 +102,8 @@ def _uninterrupted() -> Iterator[None]:
 @contextmanager
 def _docker(password: str) -> Iterator[str]:
     name = f"ledger-demo-{secrets.token_hex(4)}"
+    remove = ["docker", "rm", "-f", "-v", name]
+    answered = True
     try:
         # The password goes through the environment, so it does not show in the process list.
         run = ["docker", "run", "--rm", "-d", "--name", name, "-e", "POSTGRES_PASSWORD"]
@@ -102,9 +111,20 @@ def _docker(password: str) -> Iterator[str]:
         yield _run(["docker", "port", name, "5432/tcp"], {}).split()[0].rpartition(":")[2]
     finally:
         with _uninterrupted():
-            # In a session of its own, a command does not get the terminal's Ctrl-C.
-            remove = ["docker", "rm", "-f", "-v", name]
-            subprocess.run(remove, capture_output=True, start_new_session=True)
+            try:
+                # In a session of its own, a command does not get the terminal's Ctrl-C.
+                subprocess.run(
+                    remove, capture_output=True, start_new_session=True, timeout=CLEAN_UP_SECONDS
+                )
+            except subprocess.TimeoutExpired:
+                answered = False
+                print(
+                    f"Docker gave no answer in {CLEAN_UP_SECONDS:g} seconds, so the container "
+                    f"{name} may still be there. To remove it:\n  {' '.join(remove)}",
+                    file=sys.stderr,
+                )
+    if not answered:  # an earlier error does not get here: it ends the demo itself
+        raise SystemExit(1)
 
 
 @contextmanager
@@ -127,6 +147,7 @@ def _local(password: str) -> Iterator[str]:
         yield port
     finally:
         with _uninterrupted():
+            # pg_ctl gives up by itself after about a minute.
             stop = ["pg_ctl", "-D", str(data), "-m", "immediate", "-w", "stop"]
             subprocess.run(stop, capture_output=True, start_new_session=True)
             shutil.rmtree(folder)
