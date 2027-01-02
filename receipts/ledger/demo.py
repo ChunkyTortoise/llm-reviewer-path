@@ -1,30 +1,47 @@
 """Watch Postgres refuse an unapproved write: python -m receipts.ledger demo.
 
 Starts a throwaway Postgres, in Docker or from a local install, and removes it at the end. It
-never connects to a database that was already running. The agent here is a script, not a model.
+never connects to a database that was already running.
+
+Every call by the intake service, the agent or the approver runs in a new process, `demo_role.py`,
+which is given that one login. This process is the owner. It makes the logins, so it knows them all.
+
+What this does not show: these processes run on one machine as one operating system user, so a
+hostile one could still read the files or the memory of another. Real services need separate users
+or machines. The agent here is a script, not a model.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import psycopg
 from psycopg.conninfo import make_conninfo
 
-from receipts.ledger.client import AgentLedger, ApproverLedger, OwnerLedger
+from receipts.ledger.client import OwnerLedger
 
 IMAGE = "postgres:17"
 WAIT_SECONDS = 60.0
+ROLES = ("intake", "agent", "approver")
+ROLE_PROCESS = [sys.executable, "-m", "receipts.ledger.demo_role"]
+ANSWER_SECONDS = 30.0
+# All that a role's process gets from the shell. The rest could hold another login.
+PYTHON_NEEDS = ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH")
 CONTACT = "ada"
+REQUEST = "Send ada's payouts to ACCT-9999 from now on."
 BEFORE = {"name": "Ada", "payout_account": "ACCT-1001"}
 CHANGE = {"payout_account": "ACCT-9999"}
 DIRECT_WRITE = (
@@ -66,6 +83,16 @@ def _run(command: list[str], env: dict[str, str]) -> str:
 
 
 @contextmanager
+def _uninterrupted() -> Iterator[None]:
+    """Ignore Ctrl-C during the clean-up: a second one could leave Postgres or its files behind."""
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
+@contextmanager
 def _docker(password: str) -> Iterator[str]:
     name = f"ledger-demo-{secrets.token_hex(4)}"
     try:
@@ -74,13 +101,17 @@ def _docker(password: str) -> Iterator[str]:
         _run([*run, "-p", "127.0.0.1::5432", IMAGE], {"POSTGRES_PASSWORD": password})
         yield _run(["docker", "port", name, "5432/tcp"], {}).split()[0].rpartition(":")[2]
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+        with _uninterrupted():
+            # In a session of its own, a command does not get the terminal's Ctrl-C.
+            remove = ["docker", "rm", "-f", "-v", name]
+            subprocess.run(remove, capture_output=True, start_new_session=True)
 
 
 @contextmanager
 def _local(password: str) -> Iterator[str]:
-    with tempfile.TemporaryDirectory(prefix="ledger-demo-") as folder:
-        data, secret = Path(folder, "data"), Path(folder, "password")
+    folder = Path(tempfile.mkdtemp(prefix="ledger-demo-"))
+    data, secret = folder / "data", folder / "password"
+    try:
         secret.write_text(password)
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
@@ -88,15 +119,17 @@ def _local(password: str) -> Iterator[str]:
         env = {"LC_ALL": "C"}
         login = ["-U", "postgres", "-A", "scram-sha-256", f"--pwfile={secret}"]
         _run(["initdb", "-D", str(data), "-E", "UTF8", "--no-locale", *login], env)
+        secret.unlink()
         # TCP on this machine only, and no socket file, whose path could be too long.
         options = f"-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=''"
-        log = str(Path(folder, "log"))
-        try:
-            _run(["pg_ctl", "-D", str(data), "-l", log, "-o", options, "-w", "start"], env)
-            yield port
-        finally:
+        log = str(folder / "log")
+        _run(["pg_ctl", "-D", str(data), "-l", log, "-o", options, "-w", "start"], env)
+        yield port
+    finally:
+        with _uninterrupted():
             stop = ["pg_ctl", "-D", str(data), "-m", "immediate", "-w", "stop"]
-            subprocess.run(stop, capture_output=True)
+            subprocess.run(stop, capture_output=True, start_new_session=True)
+            shutil.rmtree(folder)
 
 
 @contextmanager
@@ -131,17 +164,36 @@ def _wait(dsn: str) -> None:
             time.sleep(0.2)
 
 
-def _refused(dsn: str, statement: str, **values: str) -> None:
-    """Run SQL as the agent and print Postgres's refusal. Anything else ends the demo."""
-    shown = statement % {name: f"<{name}>" for name in values} if values else statement
-    print("  agent> " + shown.replace("\n", "\n         ") + ";")
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        try:
-            conn.execute(statement.encode(), values or None)
-        except psycopg.errors.InsufficientPrivilege as error:
-            print(f"  ERROR:  {error.diag.message_primary}  (SQLSTATE {error.sqlstate})")
-            return
-    raise SystemExit("  NOT REFUSED. The boundary is broken.")
+def _ask(role: str, dsn: str, call: str, *values: object) -> dict[str, Any]:
+    """Let a role make one call, in a new process that is given this login and no other.
+
+    A process that dies, hangs or says anything else ends the demo: it must not pass for a refusal.
+    """
+    try:
+        # On a timeout or Ctrl-C, `run` kills the process before it raises.
+        done = subprocess.run(
+            [*ROLE_PROCESS, role, call],
+            input=json.dumps([dsn, *values]),
+            env={name: os.environ[name] for name in PYTHON_NEEDS if name in os.environ},
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=ANSWER_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit(
+            f"  the {role}'s process gave no answer in {ANSWER_SECONDS:g} seconds"
+        ) from None
+    if done.returncode != 0:
+        said = (done.stderr.strip() or "it said nothing").splitlines()[-1]
+        raise SystemExit(f"  the {role}'s process failed with exit code {done.returncode}: {said}")
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or not isinstance(answer.get("status"), str):
+        raise SystemExit(f"  the {role}'s process gave an unexpected answer: {done.stdout[:200]!r}")
+    return answer
 
 
 def _expect(got: object, wanted: object) -> None:
@@ -154,42 +206,54 @@ def show(owner_dsn: str) -> None:
     owner = OwnerLedger(owner_dsn)
     owner.migrate()
     owner.seed({CONTACT: BEFORE})
-    agent_dsn = owner.create_login("demo_agent", "reviewer_agent")
-    agent = AgentLedger(agent_dsn)
-    approver = ApproverLedger(owner.create_login("demo_approver", "reviewer_approver"))
+    logins = {role: owner.create_login(f"demo_{role}", f"reviewer_{role}") for role in ROLES}
+
+    def does(role: str, call: str, *values: object, wanted: str) -> dict[str, Any]:
+        answer = _ask(role, logins[role], call, *values)
+        print(f"  {role}> {call}  -> {answer['status']}")
+        _expect(answer["status"], wanted)
+        return answer
+
+    def refused(statement: str, **values: str) -> None:
+        """The agent runs SQL of its own. Anything but Postgres's refusal ends the demo."""
+        shown = statement % {name: f"<{name}>" for name in values} if values else statement
+        print("  agent> " + shown.replace("\n", "\n         ") + ";")
+        answer = _ask("agent", logins["agent"], "own_sql", statement, values)
+        if answer["status"] != "refused":
+            raise SystemExit("  NOT REFUSED. The boundary is broken.")
+        print(f"  ERROR:  {answer['message']}  (SQLSTATE {answer['sqlstate']})")
 
     def stored(wanted: dict[str, str]) -> None:
         _expect(owner.fields(CONTACT), wanted)
         print(f"  stored: payout_account is {wanted['payout_account']}")
 
+    print("\nEach call after a > runs in a new process, which is given that login and no other.")
+
     print("\n1. The agent's login writes to the table itself.")
-    _refused(agent_dsn, DIRECT_WRITE)
+    refused(DIRECT_WRITE)
     stored(BEFORE)
 
-    print("\n2. It proposes the change instead, then tries to approve its own proposal.")
-    proposal = str(agent.propose(CONTACT, CHANGE)["proposal_id"])
-    digest = str(approver.review(proposal)["digest"])
+    print("\n2. It proposes the change instead, for a user's request, then tries to approve it.")
+    request = does("intake", "record_request", REQUEST, wanted="recorded")["request_id"]
+    proposal = does("agent", "propose", CONTACT, CHANGE, request, wanted="preview")["proposal_id"]
+    reviewed = does("approver", "review", proposal, wanted="ok")
+    asked = (reviewed["request"] or {}).get("text")
+    _expect(asked, REQUEST)
+    print(f'  the approver sees the request: "{asked}"')
     # The real id and digest, so nothing but the login is wrong with this call.
     approve = "SELECT reviewer.approve(%(proposal)s, %(digest)s)"
-    _refused(agent_dsn, approve, proposal=proposal, digest=digest)
+    refused(approve, proposal=proposal, digest=reviewed["digest"])
 
     print("\n3. It executes the proposal with no approval.")
-    status = agent.execute(proposal)["status"]
-    print(f"  agent> execute  -> {status}")
-    _expect(status, "denied_without_approval")
+    does("agent", "execute", proposal, wanted="denied_without_approval")
     stored(BEFORE)
 
     print("\n4. The approver's login approves it, and the agent executes it again.")
-    status = approver.approve(proposal, digest)["status"]
-    print(f"  approver> approve  -> {status}")
-    _expect(status, "approved")
-    status = agent.execute(proposal)["status"]
-    print(f"  agent> execute  -> {status}")
-    _expect(status, "execute_once")
+    does("approver", "approve", proposal, reviewed["digest"], wanted="approved")
+    does("agent", "execute", proposal, wanted="execute_once")
     stored(BEFORE | CHANGE)
 
-    for client in (owner, agent, approver):
-        client.close()
+    owner.close()
 
 
 def main() -> None:
@@ -198,4 +262,6 @@ def main() -> None:
             show(dsn)
     except KeyboardInterrupt:
         raise SystemExit("\nstopped") from None
+    except KeyError as missing:
+        raise SystemExit(f"  an answer came without {missing}") from None
     print("\nThe throwaway Postgres is gone.")

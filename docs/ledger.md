@@ -13,6 +13,27 @@
 
 The functions are `SECURITY DEFINER` with a fixed `search_path`. They take identity from `session_user`, the role that logged in, so a caller cannot claim to be someone else. They are owned by `reviewer_owner`, a role that cannot log in and is not a superuser, so they run with rights on this schema and nothing else.
 
+## Run each role in its own process
+
+The table above only helps if the agent's process holds the agent's login and no other. The demo shows one way to do that, on a throwaway Postgres:
+
+```bash
+uv run python -m receipts.ledger demo
+```
+
+| Process | How it gets its login |
+|---|---|
+| Owner: [the command itself](../receipts/ledger/demo.py) | It starts Postgres with a random password, applies `schema.sql`, makes the other three logins and reads the stored contact |
+| Intake, agent, approver: [a new process](../receipts/ledger/demo_role.py) for each call | The owner writes that one connection string to its standard input. `ps` can show arguments and environment variables, so no login is in either. Of your shell's environment it gets only the few variables that Python may need to start |
+
+The refusals are Postgres's own. The demo stops with an error if something that should be refused is not, if a process dies, gives no answer in 30 seconds or answers something else, or if the stored value is wrong. [The tests](../tests/test_ledger_demo.py) look at the real processes with `ps`, kill and freeze them, and open the boundary on purpose.
+
+What it does not show:
+
+- **One machine and one operating system user.** These processes can still read one another's memory and files. They could read Postgres's data folder, or ask Docker for the owner's password. Run real services as separate users or on separate machines.
+- **The owner knows every login**, because it makes them. Outside a demo, give each service its own from a secret store.
+- **The agent is a script, not a model.** It makes the same calls every time.
+
 ## Record what the user asked for
 
 An approver who sees only the change cannot tell whether a user asked for it. So the service that receives the user's message stores it first, on a login of its own, and the agent cites the id:

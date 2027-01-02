@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from receipts.ledger import __main__ as cli
 from receipts.ledger import demo
@@ -127,3 +134,283 @@ def test_connection_settings_in_the_shell_do_not_reach_the_demo(
     demo.main()
     assert "execute_once" in capsys.readouterr().out
     assert os.environ["PGSERVICE"] == "missing"  # put back for whatever runs next
+
+
+@dataclass
+class Started:
+    """One real process of a role, as the operating system shows it."""
+
+    command: list[str]
+    shown: str  # its arguments and environment, from `ps`
+    process: subprocess.Popen[str]
+    told: str = field(default="", repr=False)  # its standard input
+
+
+def _watch(
+    monkeypatch: pytest.MonkeyPatch, interfere: Callable[[Started], None] = lambda started: None
+) -> tuple[list[Started], list[str]]:
+    """Every process that a role gets, and the arguments of every command the demo runs.
+
+    A role's process waits for its login on standard input, so it is still there when `ps` looks.
+    """
+    roles: list[Started] = []
+    commands: list[str] = []
+    real: Any = subprocess.Popen
+
+    class Watched(real):  # type: ignore[misc]
+        def __init__(self, args: list[str], **kwargs: Any) -> None:
+            super().__init__(args, **kwargs)
+            commands.append(" ".join(args))
+            self.role: Started | None = None
+            if args[: len(demo.ROLE_PROCESS)] == demo.ROLE_PROCESS:
+                look = ["ps", "eww", "-o", "command=", "-p", str(self.pid)]
+                shown = subprocess.run(look, capture_output=True, text=True, check=True).stdout
+                self.role = Started(args, shown, self)
+                roles.append(self.role)
+                interfere(self.role)
+
+        def communicate(self, input: str | None = None, timeout: float | None = None) -> Any:
+            if self.role and input:
+                self.role.told = input
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", Watched)
+    return roles, commands
+
+
+def _nothing_is_left(dsn: str, roles: list[Started]) -> None:
+    assert roles and all(role.process.returncode is not None for role in roles)
+    with pytest.raises(psycopg.OperationalError):
+        psycopg.connect(dsn, connect_timeout=5)
+
+
+def test_each_process_gets_its_own_login_and_no_other(
+    server: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen = _keep_dsn(monkeypatch)
+    root = str(README.parent)
+    monkeypatch.setenv("PYTHONPATH", root)
+    monkeypatch.setenv("REVIEWER_APPROVER_URL", "left-in-the-shell")
+    roles, commands = _watch(monkeypatch)
+    demo.main()
+
+    passwords = {"postgres": str(conninfo_to_dict(seen[0])["password"])}
+    for role in roles:
+        login = conninfo_to_dict(json.loads(role.told)[0])
+        passwords[str(login["user"])] = str(login["password"])
+    assert passwords.keys() == {"postgres", "demo_intake", "demo_agent", "demo_approver"}
+    assert len(set(passwords.values())) == 4
+
+    for role in roles:
+        name = role.command[len(demo.ROLE_PROCESS)]
+        told = [user for user, password in passwords.items() if password in role.told]
+        assert told == [f"demo_{name}"]
+        assert f"PYTHONPATH={root}" in role.shown  # so `ps` does show the environment here
+        assert "left-in-the-shell" not in role.shown
+        assert not [user for user, password in passwords.items() if password in role.shown]
+    everywhere = "\n".join([*commands, *capsys.readouterr()])
+    assert not [user for user, password in passwords.items() if password in everywhere]
+    _nothing_is_left(seen[0], roles)
+
+
+@pytest.mark.parametrize(
+    ("call", "step"), [("own_sql", "1"), ("propose", "2"), ("execute", "3"), ("approve", "4")]
+)
+def test_a_killed_process_ends_the_demo(
+    server: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    call: str,
+    step: str,
+) -> None:
+    def kill(started: Started) -> None:
+        if started.command[-1] == call:
+            started.process.kill()
+
+    seen = _keep_dsn(monkeypatch)
+    roles, _ = _watch(monkeypatch, kill)
+    with pytest.raises(SystemExit, match=r"process failed with exit code -9"):
+        demo.main()
+    out = capsys.readouterr().out
+    assert f"\n{step}. " in out and f"\n{int(step) + 1}. " not in out
+    _nothing_is_left(seen[0], roles)
+
+
+def test_a_process_that_hangs_ends_the_demo(server: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    def freeze(started: Started) -> None:
+        started.process.send_signal(signal.SIGSTOP)
+
+    monkeypatch.setattr(demo, "ANSWER_SECONDS", 1.0)
+    seen = _keep_dsn(monkeypatch)
+    roles, _ = _watch(monkeypatch, freeze)
+    with pytest.raises(SystemExit, match="the agent's process gave no answer in 1 seconds"):
+        demo.main()
+    assert len(roles) == 1
+    _nothing_is_left(seen[0], roles)
+
+
+REFUSED = json.dumps({"status": "refused", "message": "permission denied", "sqlstate": "42501"})
+
+
+@pytest.mark.parametrize(
+    ("program", "message"),
+    [
+        (f"print({REFUSED!r}, flush=True); raise SystemExit(3)", "failed with exit code 3"),
+        ("raise ValueError('broken')", "failed with exit code 1: ValueError: broken"),
+        ("", "unexpected answer: ''"),
+        ("print('permission denied')", "unexpected answer: 'permission denied"),
+        ("print('[\"refused\"]')", "unexpected answer"),
+        ("print('{\"status\": null}')", "unexpected answer"),
+        (f"print({REFUSED!r} * 2)", "unexpected answer"),
+        ("import os; os.write(1, bytes([255]))", "unexpected answer"),
+    ],
+)
+def test_only_a_whole_answer_from_a_process_that_ended_well_counts(
+    monkeypatch: pytest.MonkeyPatch, program: str, message: str
+) -> None:
+    monkeypatch.setattr(demo, "ROLE_PROCESS", [sys.executable, "-c", program])
+    with pytest.raises(SystemExit) as failed:
+        demo._ask("agent", "", "own_sql")
+    assert message in str(failed.value)
+
+
+def test_an_answer_with_a_part_missing_ends_the_demo(
+    server: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    half = 'print(\'{"status": "refused"}\')'
+    monkeypatch.setattr(demo, "ROLE_PROCESS", [sys.executable, "-c", half])
+    seen = _keep_dsn(monkeypatch)
+    roles, _ = _watch(monkeypatch)
+    with pytest.raises(SystemExit, match="an answer came without 'message'"):
+        demo.main()
+    _nothing_is_left(seen[0], roles)
+
+
+def test_a_login_that_fails_is_reported_without_its_password(database: Database) -> None:
+    wrong = make_conninfo(database.agent_dsn, password="not-the-password")
+    with pytest.raises(SystemExit, match="process failed with exit code 1") as failed:
+        demo._ask("agent", wrong, "read_contact", "ada")
+    assert "ledger_test_agent" in str(failed.value)
+    assert "not-the-password" not in str(failed.value)
+
+
+def test_sql_that_fails_for_another_reason_is_not_a_refusal(database: Database) -> None:
+    with pytest.raises(SystemExit, match="failed with exit code 1: .*division by zero"):
+        demo._ask("agent", database.agent_dsn, "own_sql", "SELECT 1/0", {})
+
+
+AUTO_APPROVE = """
+CREATE FUNCTION public.auto_approve() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO reviewer.approvals (proposal_id, digest, approved_by, expires_at)
+    VALUES (NEW.id, reviewer.digest(NEW), 'nobody', clock_timestamp() + interval '1 hour');
+    RETURN NEW;
+END $$;
+CREATE TRIGGER auto_approve AFTER INSERT ON reviewer.proposals
+    FOR EACH ROW EXECUTE FUNCTION public.auto_approve();
+"""
+LOSE_WRITES = """
+CREATE FUNCTION public.lose() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+CREATE TRIGGER lose BEFORE UPDATE ON reviewer.contacts
+    FOR EACH ROW EXECUTE FUNCTION public.lose();
+"""
+
+
+@pytest.mark.parametrize(
+    ("change", "step", "message"),
+    [
+        ("GRANT EXECUTE ON FUNCTION reviewer.approve TO demo_agent", "2", "NOT REFUSED"),
+        ("GRANT reviewer_approver TO demo_agent", "2", "NOT REFUSED"),
+        (AUTO_APPROVE, "3", "expected denied_without_approval, got execute_once"),
+        (LOSE_WRITES, "4", "expected {'name': 'Ada', 'payout_account': 'ACCT-9999'}, got"),
+    ],
+    ids=["approve granted", "approver group granted", "approves itself", "write is lost"],
+)
+def test_a_boundary_opened_for_the_agents_login_ends_the_demo(
+    server: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+    step: str,
+    message: str,
+) -> None:
+    create: Callable[[OwnerLedger, str, str], str] = OwnerLedger.create_login
+
+    def loosened(owner: OwnerLedger, name: str, group: str) -> str:
+        dsn = create(owner, name, group)
+        if name == "demo_agent":
+            owner._conn.execute(change.encode())
+        return dsn
+
+    monkeypatch.setattr(OwnerLedger, "create_login", loosened)
+    seen = _keep_dsn(monkeypatch)
+    roles, _ = _watch(monkeypatch)
+    with pytest.raises(SystemExit) as failed:
+        demo.main()
+    assert message in str(failed.value) and "The boundary is broken" in str(failed.value)
+    out = capsys.readouterr().out
+    assert f"\n{step}. " in out and f"\n{int(step) + 1}. " not in out
+    _nothing_is_left(seen[0], roles)
+
+
+# The demo itself, with roles that never answer, so that there is always one to leave behind.
+NEVER_ANSWERS = """
+import signal, sys
+from psycopg.conninfo import conninfo_to_dict
+from receipts.ledger import demo
+
+def show(dsn, show=demo.show):
+    print("port", conninfo_to_dict(dsn)["port"], flush=True)
+    show(dsn)
+
+signal.signal(signal.SIGINT, signal.default_int_handler)  # a background job ignores it
+demo.show = show
+demo.ROLE_PROCESS = [sys.executable, "-c", "import time; time.sleep(600)"]
+demo.main()
+"""
+
+
+def _members(group: int) -> list[str]:
+    look = ["ps", "axww", "-o", "pgid=", "-o", "command="]
+    shown = subprocess.run(look, capture_output=True, text=True, check=True).stdout
+    return [line for line in shown.splitlines() if line.split()[0] == str(group)]
+
+
+@pytest.mark.parametrize("press", ["ctrl-c", "ctrl-c again and again", "main process only"])
+def test_an_interrupt_leaves_nothing_running(server: None, tmp_path: Path, press: str) -> None:
+    main = subprocess.Popen(
+        [sys.executable, "-c", NEVER_ANSWERS],
+        env=os.environ | {"TMPDIR": str(tmp_path)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        assert main.stdout is not None
+        port = next(line.split()[1] for line in main.stdout if line.startswith("port "))
+        deadline = time.monotonic() + 20
+        while not any(line.endswith(" agent own_sql") for line in _members(main.pid)):
+            assert time.monotonic() < deadline, "no role's process was started"
+            time.sleep(0.05)
+        if press == "main process only":
+            main.send_signal(signal.SIGINT)
+        else:
+            os.killpg(main.pid, signal.SIGINT)  # as a terminal does
+        while press == "ctrl-c again and again" and main.poll() is None:
+            time.sleep(0.01)
+            with suppress(ProcessLookupError, PermissionError):  # it has just ended
+                os.killpg(main.pid, signal.SIGINT)
+        _, err = main.communicate(timeout=60)
+        if press == "ctrl-c again and again":
+            assert main.returncode != 0  # a late one can also cut off the last message
+        else:
+            assert (main.returncode, err) == (1, "\nstopped\n")
+        assert _members(main.pid) == []
+        assert list(tmp_path.iterdir()) == []
+        with pytest.raises(psycopg.OperationalError, match="refused"):
+            psycopg.connect(host="127.0.0.1", port=port, user="postgres", connect_timeout=5)
+    finally:
+        if main.poll() is None:  # the test failed: let the demo remove its Postgres
+            main.send_signal(signal.SIGINT)
+            main.communicate(timeout=60)

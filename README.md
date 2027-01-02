@@ -49,6 +49,8 @@ uv run python -m receipts.ledger demo   # starts a throwaway Postgres, then remo
 
 <!-- demo:start -->
 ```text
+Each call after a > runs in a new process, which is given that login and no other.
+
 1. The agent's login writes to the table itself.
   agent> UPDATE reviewer.contacts
          SET fields = '{"name": "Ada", "payout_account": "ACCT-9999"}'
@@ -56,7 +58,11 @@ uv run python -m receipts.ledger demo   # starts a throwaway Postgres, then remo
   ERROR:  permission denied for table contacts  (SQLSTATE 42501)
   stored: payout_account is ACCT-1001
 
-2. It proposes the change instead, then tries to approve its own proposal.
+2. It proposes the change instead, for a user's request, then tries to approve it.
+  intake> record_request  -> recorded
+  agent> propose  -> preview
+  approver> review  -> ok
+  the approver sees the request: "Send ada's payouts to ACCT-9999 from now on."
   agent> SELECT reviewer.approve(<proposal>, <digest>);
   ERROR:  permission denied for function approve  (SQLSTATE 42501)
 
@@ -71,7 +77,7 @@ uv run python -m receipts.ledger demo   # starts a throwaway Postgres, then remo
 ```
 <!-- demo:end -->
 
-The agent here is a script. The two `ERROR` lines are Postgres's own answers to its login.
+The two `ERROR` lines are Postgres's own answers to the agent's login. The intake service, the agent and the approver run in separate processes, each given only its own login. They still share one machine and one operating system user, and the agent is a script, not a model. [How each gets its login, and what this does not show](docs/ledger.md#run-each-role-in-its-own-process)
 
 The tests need uv too. `uv run pytest` skips the Postgres ones unless you give it a throwaway database:
 
