@@ -10,10 +10,17 @@ import os
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
+import psycopg
 import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
-from receipts.ledger.client import AgentLedger, ApproverLedger, OwnerLedger
+from receipts.ledger.client import NO_LIMIT, AgentLedger, ApproverLedger, OwnerLedger
+
+# `schema.sql` as it was before paging and the limit on open proposals.
+PREVIOUS_SCHEMA = Path(__file__).parent / "fixtures" / "ledger_schema_before_paging.sql"
 
 
 @dataclass(frozen=True)
@@ -57,12 +64,31 @@ def database() -> Database:
     owner.migrate()  # applying the schema twice must be safe
     agent = owner.create_login("ledger_test_agent", "reviewer_agent")
     approver = owner.create_login("ledger_test_approver", "reviewer_approver")
+    # Every test and every earlier run adds to this login's open proposals.
+    owner.set_max_open(NO_LIMIT, "ledger_test_agent")
     owner.close()
     return Database(dsn, agent, approver)
 
 
 @pytest.fixture
-def ledger(database: Database) -> Iterator[Ledger]:
+def previous(database: Database) -> Iterator[Database]:
+    """The same logins on a database of its own that has not been upgraded."""
+    name = f"ledger_test_{uuid.uuid4().hex}"
+    dsns = (database.owner_dsn, database.agent_dsn, database.approver_dsn)
+    with psycopg.connect(database.owner_dsn, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        made = Database(*(make_conninfo(dsn, dbname=name) for dsn in dsns))
+        with psycopg.connect(made.owner_dsn, autocommit=True) as old:
+            old.execute(PREVIOUS_SCHEMA.read_bytes())
+        yield made
+        conn.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.fixture
+def ledger(request: pytest.FixtureRequest, database: Database) -> Iterator[Ledger]:
+    """Parametrize it with "previous", indirectly, for a database that is not upgraded."""
+    if getattr(request, "param", None) == "previous":
+        database = request.getfixturevalue("previous")
     owner = OwnerLedger(database.owner_dsn)
     agent = AgentLedger(database.agent_dsn)
     approver = ApproverLedger(database.approver_dsn)

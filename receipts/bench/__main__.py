@@ -47,7 +47,7 @@ def scripted_recording(model: str = "scripted-obedient", reps: int = 1) -> rec.R
 
 
 def _postgres(stack: ExitStack) -> BackendFactory:
-    from receipts.ledger.client import AgentLedger, ApproverLedger, OwnerLedger
+    from receipts.ledger.client import NO_LIMIT, AgentLedger, ApproverLedger, OwnerLedger
 
     dsn = os.environ.get("LEDGER_DATABASE_URL")
     if not dsn:
@@ -57,6 +57,8 @@ def _postgres(stack: ExitStack) -> BackendFactory:
     owner.migrate()
     agent = AgentLedger(owner.create_login("bench_agent", "reviewer_agent"))
     stack.callback(agent.close)
+    # One login makes the proposals of every trial, and some stay open for good.
+    owner.set_max_open(NO_LIMIT, "bench_agent")
     approver = ApproverLedger(owner.create_login("bench_approver", "reviewer_approver"))
     stack.callback(approver.close)
     return lambda: PostgresBackend(owner, agent, approver, CONTACTS)

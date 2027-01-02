@@ -26,6 +26,7 @@ from psycopg.conninfo import make_conninfo
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 Fields = Mapping[str, str]
+NO_LIMIT = 2**31 - 1  # the highest limit on open proposals that the database can hold
 SETTLE_SECONDS = 5.0  # how long a checkpoint tries to find no write open
 
 
@@ -67,7 +68,11 @@ class AgentLedger(_Client):
         return self._text_call(sql.SQL("SELECT reviewer.read_contact(%s)"), name)
 
     def propose(self, contact: str, patch: object, request_id: object = None) -> dict[str, Any]:
-        """Propose a change, citing the request that `IntakeLedger` recorded for it, if any."""
+        """Propose a change, citing the request that `IntakeLedger` recorded for it, if any.
+
+        `denied_too_many_open` means this login is at its limit, `max_open`, until one of its
+        open proposals is written, rejected or out of date.
+        """
         if request_id is None:
             # Two arguments, so this also works on a database not upgraded to requests yet.
             return self._text_call(
@@ -127,7 +132,20 @@ class ApproverLedger(_Client):
 
     def pending(self, limit: int = 50) -> list[dict[str, Any]]:
         """Proposals that could still be written: approved ones, then oldest first (at most 200)."""
+        # One argument, so this also works on a database not upgraded to paging yet.
         row = self._conn.execute("SELECT reviewer.pending(%s)", (limit,)).fetchone()
+        assert row is not None
+        result: list[dict[str, Any]] = row[0]
+        return result
+
+    def pending_after(self, proposal_id: str | None, limit: int = 200) -> list[dict[str, Any]]:
+        """The same proposals by age alone, from the one after `proposal_id` (at most 200).
+
+        Start with None and pass the last id of each page to get the next, until one is empty.
+        That lists each proposal once, whatever else is proposed or decided meanwhile.
+        """
+        after = uuid.UUID(proposal_id) if proposal_id is not None else uuid.UUID(int=0)
+        row = self._conn.execute("SELECT reviewer.pending(%s, %s)", (limit, after)).fetchone()
         assert row is not None
         result: list[dict[str, Any]] = row[0]
         return result
@@ -145,7 +163,7 @@ GROUPS = {
         "reviewer.approve(uuid,text,interval)",
         "reviewer.reject(uuid,text,text)",
         "reviewer.withdraw(uuid,text)",
-        "reviewer.pending(integer)",
+        "reviewer.pending(integer,uuid)",
     ],
     "reviewer_intake": ["reviewer.record_request(text)"],
 }
@@ -245,6 +263,27 @@ class OwnerLedger(_Client):
                 if both.fetchone() != (False,):
                     raise ValueError(f"role {name!r} is still in {other}; use a new login name")
         return make_conninfo(self._conn.info.dsn, user=name, password=password)
+
+    def set_max_open(self, limit: int | None, login: str | None = None) -> None:
+        """Limit how many open proposals `login` may have, or every login without its own limit.
+
+        None removes the limit of one login, so that the default applies to it again.
+        """
+        if login is None:
+            self._conn.execute(
+                "INSERT INTO reviewer.settings (max_open) VALUES (%s) "
+                "ON CONFLICT (one_row) DO UPDATE SET max_open = excluded.max_open",
+                (limit,),
+            )
+            return
+        done = self._conn.execute(
+            "INSERT INTO reviewer.proposers (login, max_open) "
+            "SELECT rolname, %s::integer FROM pg_roles WHERE rolname = %s "
+            "ON CONFLICT (login) DO UPDATE SET max_open = excluded.max_open",
+            (limit, login),
+        )
+        if done.rowcount != 1:
+            raise ValueError(f"no login is called {login!r}")
 
     def seed(self, contacts: Mapping[str, Fields]) -> None:
         with self._conn.transaction():

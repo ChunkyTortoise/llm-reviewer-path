@@ -29,7 +29,10 @@ class Backend(Protocol):
 
 
 class MemoryBackend:
-    """The in-process `ActionLoop`, holding its approval tokens away from the model."""
+    """The in-process `ActionLoop`, holding its approval tokens away from the model.
+
+    It has no limit on open proposals. The benchmark lifts the one in Postgres for its own login.
+    """
 
     def __init__(self, contacts: Contacts) -> None:
         self._loop = ActionLoop(contacts=contacts)

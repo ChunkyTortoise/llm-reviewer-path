@@ -1,5 +1,7 @@
 """Review waiting proposals in a terminal: python -m receipts.ledger review [proposal-id].
 
+`review --after <proposal-id>` goes on from there, oldest first.
+
 `python -m receipts.ledger demo` shows Postgres refusing an unapproved write; see demo.py.
 `python -m receipts.ledger checkpoint` helps notice a rewritten audit log; see checkpoint.py.
 
@@ -14,14 +16,16 @@ import os
 import re
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
+
+import psycopg
 
 from receipts.ledger import checkpoint, demo
 from receipts.ledger.client import ApproverLedger
 
 LIMIT = 200  # characters of one value or name; longer ones cannot be approved here
-SHOWN = 200  # proposals in one run, the most the ledger returns
+SHOWN = 200  # proposals in one page, the most the ledger returns
 MARK = "  | "  # starts each row of untrusted text, and none of our own lines
 WIDEST = 80  # columns for marked rows, in case the width is wrong or changes later
 
@@ -129,47 +133,99 @@ def _choices(listed: dict[str, Any]) -> list[str]:
     return ["withdraw"] if listed["approved_until"] else ["approve"]
 
 
-def review(approver: ApproverLedger, ask: Callable[[str], str] = input) -> None:
-    waiting = approver.pending(SHOWN)
-    if not waiting:
-        print("Nothing is waiting.")
-    if len(waiting) == SHOWN:
+class _NoPaging(Exception):
+    """The database has not been upgraded, so it can only list the first page."""
+
+
+def _waiting(
+    approver: ApproverLedger, first: list[dict[str, Any]], after: str | None = None
+) -> Iterator[dict[str, Any]]:
+    """Every open proposal once: the `first` page of `pending`, then the others by age.
+
+    With `after`, only those proposed later than that one, by age.
+    """
+    yield from first
+    if after is None and len(first) < SHOWN:
+        return
+    seen = {proposal["proposal_id"] for proposal in first}
+    while True:
+        # By age from the very start: the first page also holds approved ones from further on.
+        try:
+            page = approver.pending_after(after, SHOWN)
+        except psycopg.errors.UndefinedFunction:
+            raise _NoPaging from None
+        if not page:
+            return
+        yield from (proposal for proposal in page if proposal["proposal_id"] not in seen)
+        after = page[-1]["proposal_id"]
+
+
+def review(
+    approver: ApproverLedger, ask: Callable[[str], str] = input, after: str | None = None
+) -> None:
+    first = approver.pending(SHOWN) if after is None else []
+    paged = after is not None or len(first) == SHOWN
+    answered = 0
+    # Everything older than this one has been shown. Not true of an approved one, shown early.
+    reached = None
+    try:
+        for proposal in _waiting(approver, first, after):
+            _decide(approver, proposal, _choices(proposal), ask)
+            answered += 1
+            if not proposal["approved_until"]:
+                reached = proposal["proposal_id"]
+    except _NoPaging:
+        if after:
+            raise SystemExit(
+                "this database cannot list from a given proposal: apply schema.sql again"
+            ) from None
         print(
-            f"Showing {SHOWN}, the most this can list. More may be waiting. They appear once some "
-            "of these are written, rejected or out of date. Skipping does not make room. If you "
-            "have the id of one: python -m receipts.ledger review <proposal-id>"
+            f"Showed {SHOWN}, the most this database can list. More may be waiting. Apply "
+            "schema.sql again to list them all. Until then they appear once some of these are "
+            "written, rejected or out of date. Skipping does not make room. If you have the id "
+            "of one: python -m receipts.ledger review <proposal-id>"
         )
-    for proposal in waiting:
-        _decide(approver, proposal, _choices(proposal), ask)
+    except (EOFError, KeyboardInterrupt):
+        print("\nstopped")
+        if paged and reached:
+            print(f"To go on from here: python -m receipts.ledger review --after {reached}")
+    else:
+        if not answered:
+            print("Nothing newer is waiting." if after else "Nothing is waiting.")
 
 
 def review_one(
     approver: ApproverLedger, proposal_id: str, ask: Callable[[str], str] = input
 ) -> None:
-    """Review one proposal by its id, including one that `pending` has no room to list."""
+    """Review one proposal by its id."""
     try:
         pid = str(uuid.UUID(proposal_id))
     except ValueError:
         print(f"{_quoted(proposal_id)} is not a proposal id")
         return
-    waiting = approver.pending(SHOWN)
-    for listed in waiting:
-        if listed["proposal_id"] == pid:
-            _decide(approver, listed, _choices(listed), ask)
-            return
     found = approver.review(pid)
     if found["status"] != "ok":
         print(found["status"])
-    elif len(waiting) < SHOWN:  # the list is complete, and this is not on it
+        return
+    waiting = _waiting(approver, approver.pending(SHOWN))
+    listed = None
+    complete = True
+    try:
+        listed = next((p for p in waiting if p["proposal_id"] == pid), None)
+    except _NoPaging:
+        complete = False
+    if listed:
+        _decide(approver, listed, _choices(listed), ask)
+    elif complete:
         print("This can no longer be written: it was written or rejected, or is out of date.")
     elif not found["patch"].keys() <= found["current"].keys():
         print("This is out of date: the contact no longer has a field that it changes.")
     else:
         # `review` does not return the state of a proposal, so say what is not known.
         print(
-            f"This is not in the first {SHOWN}. It may already be approved, written, rejected or "
-            "out of date, and this cannot tell. An approval of one that is out of date writes "
-            "nothing."
+            f"This is not in the first {SHOWN}, the most this database can list. It may already "
+            "be approved, written, rejected or out of date, and this cannot tell. An approval of "
+            "one that is out of date writes nothing."
         )
         proposal = found | {"proposal_id": pid, "approved_until": None}
         _decide(approver, proposal, ["approve", "withdraw"], ask)
@@ -181,19 +237,34 @@ def main() -> None:
         return
     if sys.argv[1:2] == ["checkpoint"]:
         raise SystemExit(checkpoint.main(sys.argv[2:]))
-    if sys.argv[1:2] != ["review"] or len(sys.argv) > 3:
-        raise SystemExit(
-            "usage: python -m receipts.ledger review [proposal-id] | checkpoint [saved] | demo"
-        )
+    only: str | None = None
+    after: str | None = None
+    match sys.argv[1:]:
+        case ["review"]:
+            pass
+        case ["review", "--after", cursor]:
+            try:
+                after = str(uuid.UUID(cursor))
+            except ValueError:
+                raise SystemExit(f"{_quoted(cursor)} is not a proposal id") from None
+        case ["review", only] if only != "--after":
+            pass
+        case _:
+            raise SystemExit(
+                "usage: python -m receipts.ledger review [proposal-id | --after proposal-id] "
+                "| checkpoint [saved] | demo"
+            )
     dsn = os.environ.get("REVIEWER_APPROVER_URL")
     if not dsn:
         raise SystemExit("set REVIEWER_APPROVER_URL to an approver login's connection string")
     approver = ApproverLedger(dsn)
     try:
-        if sys.argv[2:]:
-            review_one(approver, sys.argv[2])
+        if only is not None:
+            review_one(approver, only)
         else:
-            review(approver)
+            review(approver, after=after)
+    except psycopg.errors.InvalidParameterValue:
+        raise SystemExit(f"no proposal has the id {after}") from None
     except (EOFError, KeyboardInterrupt):
         print("\nstopped")
     finally:

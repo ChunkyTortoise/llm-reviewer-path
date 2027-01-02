@@ -106,6 +106,21 @@ CREATE TABLE IF NOT EXISTS reviewer.decisions (
     decided_at      timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- How many open proposals one login may have at a time. Only the owner can write to either table.
+-- `settings` has one row, for every login without a limit of its own.
+CREATE TABLE IF NOT EXISTS reviewer.settings (
+    one_row  boolean PRIMARY KEY DEFAULT true CHECK (one_row),
+    max_open integer NOT NULL DEFAULT 50 CHECK (max_open >= 1)
+);
+INSERT INTO reviewer.settings DEFAULT VALUES ON CONFLICT DO NOTHING;
+
+-- One row for each login that has proposed or has a limit of its own. propose() locks the
+-- caller's row, which no other login can do, so calls from one login are counted one at a time.
+CREATE TABLE IF NOT EXISTS reviewer.proposers (
+    login    text PRIMARY KEY,
+    max_open integer CHECK (max_open >= 1)
+);
+
 -- pending() looks both up for every proposal, however many an agent has made.
 CREATE INDEX IF NOT EXISTS approvals_proposal ON reviewer.approvals (proposal_id, id);
 CREATE INDEX IF NOT EXISTS decisions_proposal ON reviewer.decisions (proposal_id);
@@ -205,6 +220,18 @@ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
     WHERE proposal_id = p_proposal AND kind = 'withdrawn'
 $$;
 
+-- The one meaning of open: not written, not rejected, and the contact is as it was when this was
+-- proposed. An approval does not close a proposal, whether it is live, expired or withdrawn.
+-- What is closed stays closed, so only propose() can add to what a login has open.
+CREATE OR REPLACE VIEW reviewer.open_proposals AS
+    SELECT p.id, p.proposed_by, c.fields AS current
+    FROM reviewer.proposals AS p
+    JOIN reviewer.contacts AS c ON c.name = p.contact AND c.version = p.base_version
+    WHERE NOT EXISTS (SELECT FROM reviewer.executions AS e WHERE e.proposal_id = p.id)
+      AND NOT EXISTS (
+          SELECT FROM reviewer.decisions AS d WHERE d.proposal_id = p.id AND d.kind = 'rejected'
+      );
+
 CREATE OR REPLACE FUNCTION reviewer.read_contact(p_name text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -235,19 +262,31 @@ BEGIN
 END
 $$;
 
+-- A login at its limit is refused until one of its open proposals is written, rejected or out of
+-- date. Lowering a limit closes nothing.
+--
 -- Before requests existed this took two arguments. A call with two still works.
 DROP FUNCTION IF EXISTS reviewer.propose(text, jsonb);
 CREATE OR REPLACE FUNCTION reviewer.propose(
     p_contact text, p_patch jsonb, p_request uuid DEFAULT NULL
 ) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp SET lock_timeout = '3s' AS $$
 DECLARE
     v_contact reviewer.contacts;
     v_recorded_by text;
     v_id uuid;
     v_valid boolean := false;
+    v_max_open integer;
 BEGIN
-    SELECT * INTO v_contact FROM reviewer.contacts WHERE name = p_contact;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        -- An older snapshot could hide proposals that this login made meanwhile.
+        PERFORM reviewer.record('denied_isolation_level', NULL, left(p_contact, 200), NULL);
+        RETURN jsonb_build_object('status', 'denied_isolation_level');
+    END IF;
+    -- The insert below needs this lock too. Waiting for it here, and not while holding the
+    -- login's row, keeps an execute() left open on one contact from blocking every other one.
+    SELECT * INTO v_contact FROM reviewer.contacts WHERE name = p_contact FOR KEY SHARE;
     IF NOT FOUND THEN
         PERFORM reviewer.record('rejected_unknown_contact', NULL, left(p_contact, 200), NULL);
         RETURN jsonb_build_object('status', 'unknown_contact');
@@ -274,11 +313,27 @@ BEGIN
             RETURN jsonb_build_object('status', 'denied_own_request');
         END IF;
     END IF;
+    -- An update even when nothing changes: it locks the row until this transaction ends.
+    INSERT INTO reviewer.proposers AS p (login) VALUES (session_user)
+    ON CONFLICT (login) DO UPDATE SET login = p.login
+    RETURNING max_open INTO v_max_open;
+    v_max_open := coalesce(v_max_open, (SELECT max_open FROM reviewer.settings));
+    -- A missing limit makes the comparison null, which must refuse.
+    IF ((SELECT count(*) FROM reviewer.open_proposals WHERE proposed_by = session_user)
+        < v_max_open) IS NOT TRUE THEN
+        PERFORM reviewer.record('denied_too_many_open', NULL, p_contact, NULL);
+        RETURN jsonb_build_object('status', 'denied_too_many_open', 'max_open', v_max_open);
+    END IF;
     INSERT INTO reviewer.proposals (contact, patch, base_version, proposed_by, request_id)
     VALUES (p_contact, p_patch, v_contact.version, session_user, p_request)
     RETURNING id INTO v_id;
     PERFORM reviewer.record('proposed', v_id, p_contact, p_patch);
     RETURN jsonb_build_object('status', 'preview', 'proposal_id', v_id, 'patch', p_patch);
+EXCEPTION WHEN lock_not_available THEN
+    -- Another transaction was left open: an execute() on this contact, or one of this login's
+    -- own that proposed. Nothing was stored; try again.
+    PERFORM reviewer.record('denied_busy', NULL, left(p_contact, 200), NULL);
+    RETURN jsonb_build_object('status', 'busy');
 END
 $$;
 
@@ -408,20 +463,45 @@ SET search_path = pg_catalog, pg_temp SET lock_timeout = '3s' AS $$
     SELECT reviewer.decide('withdrawn', p_proposal, p_digest, NULL)
 $$;
 
--- Proposals that could still be written. Those with a live approval (approved_until is set)
--- come first, so an agent cannot push one off the list by proposing more. Then oldest first.
-CREATE OR REPLACE FUNCTION reviewer.pending(p_limit integer DEFAULT 50) RETURNS jsonb
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+-- Open proposals, at most 200 in a call. Without p_after, those with a live approval
+-- (approved_until is set) come first, so an agent cannot push one off the list by proposing more.
+-- Then oldest first.
+--
+-- With p_after, those proposed after that one, oldest first and live approvals among them: pass
+-- the last id of each page to get the next. The zero id starts at the oldest. This order never
+-- changes, so nothing that arrives, or is approved or closed, between two pages can hide or repeat
+-- another. With live approvals first it could: one approved between two pages would jump back to
+-- a page already read. The id may be of a closed proposal. An unknown one is an error, because an
+-- empty page would read as the end of the list.
+--
+-- Before paging existed this took one argument. A call with one or none still works.
+DROP FUNCTION IF EXISTS reviewer.pending(integer);
+CREATE OR REPLACE FUNCTION reviewer.pending(
+    p_limit integer DEFAULT 50, p_after uuid DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_after timestamptz := '-infinity';
+    v_rows jsonb;
+BEGIN
+    IF p_after <> '00000000-0000-0000-0000-000000000000' THEN
+        SELECT proposed_at INTO v_after FROM reviewer.proposals WHERE id = p_after;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'unknown proposal to list after: %', p_after
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    END IF;
     SELECT coalesce(jsonb_agg(
-        row_to_json(q)::jsonb ORDER BY q.approved_until IS NULL, q.proposed_at, q.proposal_id
-    ), '[]')
+        row_to_json(q)::jsonb
+        ORDER BY p_after IS NULL AND q.approved_until IS NULL, q.proposed_at, q.proposal_id
+    ), '[]') INTO v_rows
     FROM (
-        SELECT p.id AS proposal_id, p.contact, p.patch, c.fields AS current,
+        SELECT p.id AS proposal_id, p.contact, p.patch, o.current,
                p.proposed_by, p.proposed_at, reviewer.show_request(p.request_id) AS request,
                reviewer.digest(p) AS digest,
                live.expires_at AS approved_until
-        FROM reviewer.proposals AS p
-        JOIN reviewer.contacts AS c ON c.name = p.contact AND c.version = p.base_version
+        FROM reviewer.open_proposals AS o
+        JOIN reviewer.proposals AS p ON p.id = o.id
         LEFT JOIN LATERAL (
             SELECT a.expires_at FROM reviewer.approvals AS a
             WHERE a.proposal_id = p.id
@@ -429,11 +509,12 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
               AND a.id > reviewer.withdrawn_up_to(p.id)
               AND a.expires_at > clock_timestamp()
         ) AS live ON true
-        WHERE NOT EXISTS (SELECT FROM reviewer.executions WHERE proposal_id = p.id)
-          AND NOT reviewer.is_rejected(p.id)
-        ORDER BY live.expires_at IS NULL, p.proposed_at, p.id
+        WHERE p_after IS NULL OR (p.proposed_at, p.id) > (v_after, p_after)
+        ORDER BY p_after IS NULL AND live.expires_at IS NULL, p.proposed_at, p.id
         LIMIT least(greatest(coalesce(p_limit, 50), 0), 200)
-    ) AS q
+    ) AS q;
+    RETURN v_rows;
+END
 $$;
 
 CREATE OR REPLACE FUNCTION reviewer.execute(p_proposal uuid) RETURNS jsonb
@@ -501,7 +582,7 @@ BEGIN
     ALTER SCHEMA reviewer OWNER TO reviewer_owner;
     FOR v_object IN
         SELECT oid FROM pg_class
-        WHERE relnamespace = 'reviewer'::regnamespace AND relkind = 'r'
+        WHERE relnamespace = 'reviewer'::regnamespace AND relkind IN ('r', 'v')
     LOOP
         EXECUTE format('ALTER TABLE %s OWNER TO reviewer_owner', v_object);
     END LOOP;
@@ -525,5 +606,6 @@ GRANT EXECUTE ON FUNCTION
     TO reviewer_agent;
 GRANT EXECUTE ON FUNCTION
     reviewer.review(uuid), reviewer.approve(uuid, text, interval),
-    reviewer.reject(uuid, text, text), reviewer.withdraw(uuid, text), reviewer.pending(integer)
+    reviewer.reject(uuid, text, text), reviewer.withdraw(uuid, text),
+    reviewer.pending(integer, uuid)
     TO reviewer_approver;
