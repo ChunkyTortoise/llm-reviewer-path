@@ -35,7 +35,7 @@ The id is optional. A proposal without one can still be approved, and the termin
 REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review
 ```
 
-It lists live approvals first, then what is waiting, oldest first, and asks about each one:
+It lists live approvals first, then what is waiting, oldest first, and asks about each one. [With 200 or more waiting](#a-long-queue) it goes on after the first 200:
 
 ```
 request:
@@ -53,15 +53,36 @@ approve / reject / skip?
 
 Requests, values, contact and field names and login names are untrusted text, so everything but plain ASCII is escaped, along with runs of spaces. All of them are quoted, with any quote inside escaped, so a space at the end of a name shows and a field name cannot pass for a change to another field. An accented letter therefore prints as a code: `Jos\xe9`. A request is always shown in full, above the contact and the changes. All of that text is broken into rows that fit the terminal, at most 80 columns, and each of those rows starts with `|`, under a line of the command's own, so it cannot pass for the command's output. Each change starts under its own `change 1 of 2:` line, so a wrapped value cannot pass for another change. If you make the window narrower while you read, the terminal wraps the rows itself, so run the command again. Who recorded a request is shown below it, because a long one scrolls its first line away. A value, contact name or field name of more than 200 characters is cut, says so, and cannot be approved here. A shorter one is shown whole, over as many rows as it needs. Only the whole word counts, anything else skips, and there is no "approve all".
 
-### More than 200 proposals
+### A long queue
 
-One run lists at most 200 proposals, and skipping them all shows the same 200 next time. A later one appears once some of those are written, rejected or out of date. If you have its id, which `propose` returned to the agent, you can open it directly:
+With 200 or more proposals waiting, the command lists the first 200 as above and then goes on through the rest by age, until every open proposal has been shown once. If you stop on the way, after the live approvals, it prints the command that goes on from there, for example:
 
 ```bash
-REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review <proposal-id>
+REVIEWER_APPROVER_URL=... uv run python -m receipts.ledger review --after <proposal-id>
 ```
 
-This does not list what is past the first 200, and an approver login has no other way to find those ids. For a proposal that is not in the list, the command cannot tell whether it is already approved, written, rejected or out of date, and says so. The database still checks all of that: an approval of an out-of-date proposal is recorded, but `execute` refuses to write it.
+That one lists by age only, without live approvals first. To open a single proposal, give its id alone: `review <proposal-id>`. If it can no longer be written, the command says so.
+
+In your own code, `ApproverLedger.pending_after(None)` returns the oldest 200, and passing the last `proposal_id` of each page returns the next, until a page is empty. In SQL it is `reviewer.pending(200, <proposal-id>)`, starting from the id that is all zeros. An id that no proposal has is an error, not an empty page.
+
+Pages are by age alone because the age of a proposal never changes. With live approvals first on every page, one approved between two pages would jump back to a page you had already read. `pending(limit)` without an id still puts live approvals first. One case can be missed: if an agent proposes inside a transaction and commits it later, the proposal can land behind a page you have already read. Starting again from the beginning shows it.
+
+On a database where `schema.sql` has not been applied again since paging was added, the command stops after 200 and says so.
+
+## Limit what one login can leave waiting
+
+A login can have 50 open proposals at a time. After that, `propose` returns `denied_too_many_open` with the limit in `max_open`, stores no proposal, and adds a row to the audit log. Open means what the queue lists: waiting or approved, also when the approval has expired or was withdrawn. A proposal stops counting once it is written or rejected, or its contact has changed.
+
+Only the owner can change the limit:
+
+```python
+OwnerLedger(owner_url).set_max_open(100)  # every login without a limit of its own
+OwnerLedger(owner_url).set_max_open(10, "crm_agent")  # this login only
+```
+
+The lowest limit is 1. Lowering it removes nothing: what is open stays in the queue, and the login cannot propose again until it is below the new limit. Applying `schema.sql` again keeps the limits you set. **If you upgrade with more than 50 open proposals from one login, that login is refused until enough of them are written, rejected or out of date, or you raise its limit.** Approving one does not make room until it is written.
+
+The in-memory backend of the benchmark has no such limit, and the benchmark lifts it for its own Postgres login, so that a long run is not refused on one and allowed on the other.
 
 ## Notice a rewritten audit log
 
@@ -93,8 +114,9 @@ Taking a checkpoint needs a moment with no open write to the audit log and no va
 - **An approval is a row, not a token.** The in-process [`ActionLoop`](../receipts/hard_action/loop.py) hands out a signed token, which something must then carry. Here nothing is carried, so nothing can be leaked or forged.
 - **The approver names the content.** `review` returns a digest of the proposal, contact, patch, starting version and cited request, and `approve` must send it back. An id alone is not accepted.
 - **The request comes from a login the agent does not have.** If the agent sent the text, an injected agent could make up a request that fits its change. For the same reason, a login in both groups cannot cite a request that it recorded itself.
-- **Refusals are returned, not raised.** An exception would roll back the audit row that records it. `execute` also refuses any isolation level but read committed, because an old snapshot could hide a newer approval.
+- **Refusals are returned, not raised.** An exception would roll back the audit row that records it. `pending` does raise an error for an unknown id, but it has no audit row to lose. `propose` and `execute` also refuse any isolation level but read committed, because an old snapshot could hide the login's newer proposals, or a newer approval.
 - **A changed contact makes an approval stale.** The approver saw old and new values. If the contact is edited by any route before the write, `execute` refuses.
+- **The limit is counted under a lock.** `propose` locks a row that belongs to the calling login before it counts, so several connections of one login cannot each take the last place. Other logins have other rows and do not wait.
 - **One write per proposal.** A row lock makes competing workers wait their turn, and the primary key on `executions` makes a second apply impossible even without it.
 - **Any agent login may execute an approved proposal**, including one that another agent login proposed. An approval covers content, not a caller: what lands is still exactly what the approver saw, the proposal keeps its proposer, and the audit row for the write names the login that executed it.
 - **An approver can say no, or take back a yes.** `reject` is final for that proposal, and the simulated operator in the benchmark and the tasks uses it for every change they turn down. `withdraw` cancels an approval that has not been used, and a later approval still works. If a withdrawal and a write race, one wins and the other is told so, because both take the same row lock.
@@ -111,8 +133,8 @@ Taking a checkpoint needs a moment with no open write to the audit log and no va
 - Values that are valid text but wrong. The patch check covers shape and field names, not meaning.
 - **Audit rows for reads and refusals can be rolled back.** The agent client commits each call, but an agent running its own SQL can wrap calls in a transaction and roll it back, which hides the probing. It cannot hide a write this way, because the write is undone too.
 - **Expiry is checked inside `execute`, not at commit.** It is checked again once `execute` holds the contact's lock, so waiting does not extend an approval. But an agent holding a transaction open can commit an approved change after it expires, and can block work on that contact meanwhile, including a withdrawal. Only content the approver really approved can land.
-- **An agent can delay a decision.** While it holds an `execute` open, `approve`, `reject` and `withdraw` give up after 3 seconds and return `busy`, with nothing decided. If that repeats, end the agent's database session.
-- A flooded queue. `pending` shows at most 200 proposals, live approvals first, and nothing limits how many an agent makes. One past the 200 [can be opened by its id](#more-than-200-proposals), but not found.
+- **An agent can delay a decision.** While it holds an `execute` open, `approve`, `reject` and `withdraw` give up after 3 seconds and return `busy`, with nothing decided. New proposals for that contact can get `busy` too. In the same way, a `propose` held open makes an `execute` for that contact wait until it ends. If that repeats, end the agent's database session.
+- **Several logins that fill the queue together.** [The limit](#limit-what-one-login-can-leave-waiting) is for each login, and processes that share a login share its limit. It is not a rate limit either: a login can propose again as soon as one is written, rejected or out of date, and refused calls still add rows to the audit log. A hijacked agent can also use up the whole limit of its login, which then cannot propose anything useful until an approver clears some.
 - Reads: `read_contact` returns any contact by name.
 - **Rights granted later, or out of sight.** `create_login` checks a login and its group once, when it runs. It does not see grants to `PUBLIC`, or a group's rights on functions and schemas in other databases. A login made with plain SQL is not checked at all.
 

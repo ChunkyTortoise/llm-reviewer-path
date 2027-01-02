@@ -806,6 +806,7 @@ def past_the_list(ledger: Ledger, empty_queue: None) -> str:
     return pid
 
 
+@pytest.mark.parametrize("ledger", ["previous"], indirect=True)  # a database that cannot page
 def test_a_proposal_past_the_list_can_be_decided_by_id(
     ledger: Ledger, past_the_list: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -813,6 +814,7 @@ def test_a_proposal_past_the_list_can_be_decided_by_id(
     shown = capsys.readouterr().out
     assert '"NY"  ->  "last"' in shown
     assert "not in the first 200" in shown
+    assert "most this database can list" in shown
     assert ledger.agent.execute(past_the_list)["status"] == "execute_once"
 
 
@@ -830,6 +832,7 @@ def test_a_value_too_long_to_show_cannot_be_approved_by_id(
     assert ledger.agent.execute(pid)["status"] == "denied_without_approval"
 
 
+@pytest.mark.parametrize("ledger", ["current", "previous"], indirect=True)
 def test_a_proposal_past_the_list_whose_field_is_gone_is_not_offered(
     ledger: Ledger, past_the_list: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -884,6 +887,7 @@ def test_an_unknown_id_says_so(ledger: Ledger, capsys: pytest.CaptureFixture[str
     assert "unknown_proposal" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("ledger", ["previous"], indirect=True)  # a database that cannot page
 def test_a_full_list_says_what_it_leaves_out(
     ledger: Ledger, past_the_list: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -891,6 +895,7 @@ def test_a_full_list_says_what_it_leaves_out(
     shown = capsys.readouterr().out
     assert "run this again" not in shown  # skipping all 200 shows the same 200 again
     assert "Skipping does not make room" in shown
+    assert "Apply schema.sql again" in shown
     assert "review <proposal-id>" in shown
 
 

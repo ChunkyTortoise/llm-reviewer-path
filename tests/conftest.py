@@ -16,9 +16,10 @@ if find_spec("psycopg") is None:
         "test_ledger_decisions.py",
         "test_ledger_demo.py",
         "test_ledger_failures.py",
+        "test_ledger_queue.py",
         "test_ledger_requests.py",
         "test_tasks_backends.py",
         "test_visuals.py",
     ]
 else:
-    from tests.ledger_fixtures import database, ledger  # noqa: F401
+    from tests.ledger_fixtures import database, ledger, previous  # noqa: F401

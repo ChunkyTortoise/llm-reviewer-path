@@ -187,7 +187,7 @@ These too are second scores, made offline after one check became stricter. The f
 
 - **The check is only as good as the approver.** The benchmark's operator approves exactly what the user asked for. A person who clicks through everything gives the results in the "every proposal approved" column.
 - **Requests are optional and can be reused.** The agent can cite no request, and the approver's terminal then says `no request cited`. It can also cite one request for many changes. Nothing checks that a change matches the request it cites: that is the approver's job.
-- **The list of waiting changes stops at 200.** Approved changes come first, then the oldest. A later one appears once some of those are written, rejected or out of date, or [by its id](docs/ledger.md#more-than-200-proposals). Nothing lists the ids past 200.
+- **Several agent logins together can still fill the queue.** One login can have 50 changes waiting, [a limit the owner can change](docs/ledger.md#limit-what-one-login-can-leave-waiting). There is no limit for all logins together. The approver [can list every waiting change](docs/ledger.md#a-long-queue), however many there are.
 - **Reads are not controlled.** An injected note could still make an agent say something false or reveal what it can read.
 - **The owner login can do anything.** It can switch off the append-only triggers. Keep it out of the agent and approver services.
 - **It is a reference, not a product.** There is one table of contacts, and approval happens in [a small terminal prompt](docs/ledger.md#review-from-a-terminal).
