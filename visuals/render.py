@@ -1,4 +1,7 @@
-"""Render the README pictures. Every value comes from the benchmark or the ledger.
+"""Render the README pictures.
+
+The slot's values come from a benchmark run, in memory. The flow is a fixed list of steps, and a
+test checks the agent's statuses in it against Postgres.
 
     uv run --with playwright --with pillow python -m visuals.render     # needs Google Chrome
 

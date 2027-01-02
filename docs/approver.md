@@ -22,6 +22,8 @@ The rules were written first. A separate AI agent, a Claude Sonnet model, then w
 python3 -m receipts.approver   # no install, API key or database
 ```
 
+These tables, and the one further down, are worked out in Python with no ledger or database. The Postgres check is [the test](../tests/test_approver_ledger.py) above.
+
 <!-- approver:start -->
 | Approver (a fixed rule, not a person or a model) | Changes | Wrong changes it approves | Right changes it refuses |
 |---|---|---|---|
