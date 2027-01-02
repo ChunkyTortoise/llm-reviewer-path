@@ -69,10 +69,15 @@ def _rows(text: str) -> list[str]:
     # One column stays free, because some terminals wrap a row that is exactly full.
     room = max(_columns() - 1 - len(MARK), 1)
     rows = [""]
-    for piece in re.findall(r"\\(?:x.{2}|u.{4}|U.{8}|.)|.", text):  # never split an escape
-        if len(rows[-1]) + len(piece) > room:
-            rows.append("")
-        rows[-1] += piece
+    # Never split an escape. A space at the end of a row would not show, so spaces stay with what
+    # follows them. Those that do not fit get a row each, so that blank rows can be counted.
+    for piece in re.findall(r" *(?:\\(?:x.{2}|u.{4}|U.{8}|.)|\S)| ", text):
+        if piece == " " or len(rows[-1]) + len(piece) > room:
+            last = max(room, len(piece.lstrip()))
+            rows += [" "] * (len(piece) - last)
+            rows.append(piece[-last:])
+        else:
+            rows[-1] += piece
     return [MARK + row for row in rows]
 
 
