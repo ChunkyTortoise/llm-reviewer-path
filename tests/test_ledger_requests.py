@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import uuid
 from collections.abc import Iterator
-from itertools import dropwhile, takewhile
+from itertools import accumulate, dropwhile, takewhile
 
 import psycopg
 import pytest
@@ -867,6 +868,54 @@ def test_a_trailing_space_in_a_name_is_visible(
         screens.append([line.rstrip() for line in capsys.readouterr().out.splitlines()])
     assert screens[0] != screens[1]
     assert any('"ada "' in line for line in screens[1])
+
+
+@pytest.mark.parametrize("columns", [20, 40, 80])
+@pytest.mark.parametrize("part", ["contact", "field", "proposed_by", "recorded_by"])
+def test_a_space_where_a_row_ends_is_visible(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], part: str, columns: int
+) -> None:
+    _set_width(monkeypatch, columns, columns)
+    # Every offset, so that in some of them the escape does not fit after the space.
+    for offset in range(columns):
+        screens = []
+        for name in ("x" * offset + "\u200b", "x" * offset + " \u200b"):
+            terminal.review(_with_name(part, name), lambda _: "skip")
+            screens.append([line.rstrip() for line in capsys.readouterr().out.splitlines()])
+        assert screens[0] != screens[1], offset
+
+
+def _read_back(rows: list[str]) -> str:
+    """The text, from rows whose spaces at the end cannot be seen.
+
+    A blank row stands for one space, except that a blank first row stands for nothing.
+    """
+    first, *others = [row.rstrip().removeprefix(MARK.rstrip()).removeprefix(" ") for row in rows]
+    return first + "".join(row or " " for row in others)
+
+
+def test_different_texts_never_look_the_same_in_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If each text can be read back from what shows, no two of them can look the same."""
+    rng = random.Random(0)
+    pieces = [" ", "x", "|", "\\\\", '\\"', "\\n", "\\x20", "\\u200b", "\\U0001f600"]
+    texts: list[list[str]] = [[], *([" "] * n for n in (1, 2, 75, 76, 200))]
+    for _ in range(3000):
+        # Few kinds of piece at a time, and long runs, so that spaces often meet the end of a row.
+        kinds = rng.sample(pieces, rng.randint(1, 3)) + [" "]
+        runs = [[rng.choice(kinds)] * rng.choice([1, 1, 1, 2, 9, 80]) for _ in range(12)]
+        texts.append([piece for run in runs[: rng.randint(1, 12)] for piece in run])
+    for text in texts:
+        for columns in [*range(1, 20), rng.randint(20, 79), 80, 200]:
+            _set_width(monkeypatch, columns, columns)
+            rows = terminal._rows("".join(text))
+            assert all(row.startswith(MARK) for row in rows)
+            shown = [row.removeprefix(MARK) for row in rows]
+            assert "".join(shown) == "".join(text)  # nothing cut and nothing added
+            assert _read_back(rows) == "".join(text), columns
+            room = max(min(columns, terminal.WIDEST) - 1 - len(MARK), 1)
+            assert all(len(row) <= room or row in pieces for row in shown)
+            ends = set(accumulate(map(len, text), initial=0))
+            assert set(accumulate(map(len, shown))) <= ends  # no escape is split
 
 
 def test_a_field_name_cannot_read_as_a_change_to_another_field(
